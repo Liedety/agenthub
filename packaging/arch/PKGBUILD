@@ -1,0 +1,21 @@
+pkgname=agenthub-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="AgentHub Desktop Client (Tauri v2)"
+arch=('x86_64')
+url="https://github.com/your-user/agenthub"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'git')
+makedepends=('rust' 'cargo' 'nodejs' 'npm')
+
+build() {
+  cd "${startdir}/../.."
+  cd frontend
+  npm ci
+  npm run tauri build -- --bundles deb,appimage
+}
+
+package() {
+  install -Dm755 "${startdir}/../../frontend/src-tauri/target/release/agenthub-desktop" \
+    "${pkgdir}/usr/bin/agenthub-desktop"
+}

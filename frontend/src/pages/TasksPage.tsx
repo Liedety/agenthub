@@ -1,0 +1,559 @@
+import { useEffect, useState } from "react";
+import { GitBranch, Plus, Send, X } from "lucide-react";
+import { apiRequest } from "../api/client";
+import type { AgentItem, DocSummary, Project, TaskItem } from "../api/types";
+import { CopyButton } from "../components/CopyButton";
+import { MarkdownView } from "../components/MarkdownView";
+import { StatusBadge } from "../components/StatusBadge";
+import { useI18n } from "../i18n";
+
+interface Props {
+  project: Project;
+  refreshTick: number;
+}
+
+const COLUMNS = ["ready", "dispatched", "in_progress", "in_review", "blocked", "done"] as const;
+
+export function TasksPage({ project, refreshTick }: Props) {
+  const { t } = useI18n();
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [agents, setAgents] = useState<AgentItem[]>([]);
+  const [docs, setDocs] = useState<DocSummary[]>([]);
+  const [view, setView] = useState<"table" | "board">("table");
+  const [selected, setSelected] = useState<TaskItem | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+
+  // Create form
+  const [title, setTitle] = useState("");
+  const [desc, setDesc] = useState("");
+  const [criteria, setCriteria] = useState("");
+  const [priority, setPriority] = useState("medium");
+  const [branch, setBranch] = useState("");
+  const [assignee, setAssignee] = useState("");
+  const [depIds, setDepIds] = useState<number[]>([]);
+  const [docIds, setDocIds] = useState<string[]>([]);
+
+  // Dispatch modal
+  const [dispatchTarget, setDispatchTarget] = useState<TaskItem | null>(null);
+  const [dispatchAgent, setDispatchAgent] = useState("");
+  const [dispatchInstr, setDispatchInstr] = useState("");
+
+  const load = async () => {
+    const [tRes, aRes, dRes] = await Promise.all([
+      apiRequest<TaskItem[]>(`/api/projects/${project.slug}/tasks`),
+      apiRequest<AgentItem[]>(`/api/projects/${project.slug}/agents`),
+      apiRequest<DocSummary[]>(`/api/projects/${project.slug}/documents`),
+    ]);
+    setTasks(tRes);
+    setAgents(aRes);
+    setDocs(dRes);
+    if (selected) {
+      const updated = tRes.find((x) => x.id === selected.id) || null;
+      setSelected(updated);
+    }
+  };
+
+  useEffect(() => {
+    setSelected(null);
+    void load();
+  }, [project.slug, refreshTick]);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    await apiRequest(`/api/projects/${project.slug}/tasks`, {
+      method: "POST",
+      body: JSON.stringify({
+        title: title.trim(),
+        description_md: desc,
+        acceptance_criteria_md: criteria,
+        priority,
+        git_branch: branch,
+        assigned_agent_slug: assignee || null,
+        depends_on_task_ids: depIds,
+        linked_doc_ids: docIds,
+      }),
+    });
+    setTitle("");
+    setDesc("");
+    setCriteria("");
+    setBranch("");
+    setAssignee("");
+    setDepIds([]);
+    setDocIds([]);
+    setShowCreate(false);
+    await load();
+  };
+
+  const handleDispatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dispatchTarget || !dispatchAgent) return;
+    await apiRequest(`/api/projects/${project.slug}/tasks/${dispatchTarget.id}/dispatch`, {
+      method: "POST",
+      body: JSON.stringify({
+        target_agent_slug: dispatchAgent,
+        instructions_md: dispatchInstr,
+      }),
+    });
+    setDispatchTarget(null);
+    setDispatchInstr("");
+    await load();
+  };
+
+  const updateStatus = async (taskId: number, status: string) => {
+    await apiRequest(`/api/projects/${project.slug}/tasks/${taskId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    });
+    await load();
+  };
+
+  const toggleDep = (id: number) => {
+    setDepIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+  const toggleDoc = (id: string) => {
+    setDocIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex border border-[#262A33]">
+          <button
+            type="button"
+            onClick={() => setView("table")}
+            className={`px-3 py-1 text-xs cursor-pointer ${
+              view === "table"
+                ? "bg-[#EDEDEF] text-[#0C0D10] font-semibold"
+                : "bg-[#121418] text-[#9A9FA8]"
+            }`}
+          >
+            {t.tasks.table}
+          </button>
+          <button
+            type="button"
+            onClick={() => setView("board")}
+            className={`px-3 py-1 text-xs cursor-pointer ${
+              view === "board"
+                ? "bg-[#EDEDEF] text-[#0C0D10] font-semibold"
+                : "bg-[#121418] text-[#9A9FA8]"
+            }`}
+          >
+            {t.tasks.board}
+          </button>
+        </div>
+
+        {project.my_role !== "viewer" && (
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-3 py-1.5 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+            {t.tasks.newTask}
+          </button>
+        )}
+      </div>
+
+      {view === "table" ? (
+        <div className="overflow-x-auto border border-[#262A33] bg-[#121418]">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#262A33] bg-[#0C0D10] font-mono text-[11px] uppercase text-[#656B76]">
+                <th className="px-3 py-2">ID</th>
+                <th className="px-3 py-2">{t.tasks.title}</th>
+                <th className="px-3 py-2">{t.common.status}</th>
+                <th className="px-3 py-2">{t.tasks.priority}</th>
+                <th className="px-3 py-2">{t.tasks.assignee}</th>
+                <th className="px-3 py-2">{t.tasks.branch}</th>
+                <th className="px-3 py-2 text-right">{t.common.actions}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#262A33]">
+              {tasks.map((task) => (
+                <tr
+                  key={task.id}
+                  onClick={() => setSelected(task)}
+                  className="hover:bg-[#191C22] cursor-pointer"
+                >
+                  <td className="px-3 py-2 font-mono text-[#9A9FA8]">#{task.id}</td>
+                  <td className="px-3 py-2 font-medium text-[#EDEDEF]">
+                    {task.title}
+                    {task.depends_on.length > 0 && (
+                      <span className="ml-2 font-mono text-[11px] text-[#656B76]">
+                        deps: {task.depends_on.map((d) => `#${d.id}`).join(", ")}
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    <StatusBadge status={task.status} />
+                  </td>
+                  <td className="px-3 py-2 font-mono uppercase text-[11px] text-[#9A9FA8]">
+                    {task.priority}
+                  </td>
+                  <td className="px-3 py-2 font-mono text-[#9A9FA8]">
+                    {task.assigned_agent_slug || "—"}
+                  </td>
+                  <td className="px-3 py-2 font-mono text-[11px] text-[#656B76]">
+                    {task.git_branch}
+                  </td>
+                  <td
+                    className="px-3 py-2 text-right"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {project.my_role !== "viewer" && task.is_unblocked && task.status !== "done" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDispatchTarget(task);
+                          setDispatchAgent(
+                            task.assigned_agent_slug ||
+                              agents.find((a) => a.role === "worker")?.slug ||
+                              agents[0]?.slug ||
+                              ""
+                          );
+                        }}
+                        className="border border-[#262A33] bg-[#191C22] px-2 py-1 text-[11px] text-[#EDEDEF] hover:border-[#3A404D] cursor-pointer"
+                      >
+                        {t.tasks.dispatch}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3 xl:grid-cols-6">
+          {COLUMNS.map((col) => {
+            const items = tasks.filter((x) => x.status === col);
+            return (
+              <div key={col} className="border border-[#262A33] bg-[#121418]">
+                <div className="flex items-center justify-between border-b border-[#262A33] px-3 py-2">
+                  <span className="font-mono text-[11px] uppercase text-[#9A9FA8]">{col}</span>
+                  <span className="font-mono text-[11px] text-[#656B76]">{items.length}</span>
+                </div>
+                <div className="space-y-2 p-2">
+                  {items.map((task) => (
+                    <button
+                      key={task.id}
+                      type="button"
+                      onClick={() => setSelected(task)}
+                      className="block w-full border border-[#262A33] bg-[#0C0D10] p-2.5 text-left hover:border-[#3A404D] cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between font-mono text-[11px] text-[#656B76]">
+                        <span>#{task.id}</span>
+                        <span className="uppercase">{task.priority}</span>
+                      </div>
+                      <div className="mt-1 text-xs font-medium text-[#EDEDEF]">{task.title}</div>
+                      {task.assigned_agent_slug && (
+                        <div className="mt-1.5 font-mono text-[11px] text-[#9A9FA8]">
+                          @{task.assigned_agent_slug}
+                        </div>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {selected && (
+        <div className="border border-[#3A404D] bg-[#121418] p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#262A33] pb-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xs text-[#9A9FA8]">#{selected.id}</span>
+                <StatusBadge status={selected.status} />
+                <span className="font-mono text-[11px] uppercase text-[#656B76]">
+                  {selected.is_unblocked ? t.tasks.unblocked : t.tasks.blockedByDeps}
+                </span>
+              </div>
+              <h3 className="mt-1 text-base font-semibold text-[#EDEDEF]">{selected.title}</h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {selected.git_branch && (
+                <CopyButton
+                  text={`git checkout -b ${selected.git_branch} ${selected.git_base_branch || "main"}`}
+                  label={t.tasks.copyGitCmd}
+                />
+              )}
+              {project.my_role !== "viewer" && selected.is_unblocked && selected.status !== "done" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDispatchTarget(selected);
+                      setDispatchAgent(
+                        selected.assigned_agent_slug ||
+                          agents.find((a) => a.role === "worker")?.slug ||
+                          agents[0]?.slug ||
+                          ""
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-2.5 py-1 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] cursor-pointer"
+                  >
+                    <Send className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    {t.tasks.dispatch}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void updateStatus(selected.id, "done")}
+                    className="border border-[#3D9970] bg-[#191C22] px-2.5 py-1 text-xs text-[#3D9970] hover:bg-[#20242C] cursor-pointer"
+                  >
+                    {t.tasks.markDone}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className="text-[#9A9FA8] hover:text-[#EDEDEF] cursor-pointer"
+              >
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <div className="mb-1 font-mono text-[11px] uppercase text-[#656B76]">
+                {t.tasks.description}
+              </div>
+              <MarkdownView content={selected.description_md || "—"} />
+            </div>
+            <div>
+              <div className="mb-1 font-mono text-[11px] uppercase text-[#656B76]">
+                {t.tasks.acceptance}
+              </div>
+              <MarkdownView content={selected.acceptance_criteria_md || "—"} />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 border-t border-[#262A33] pt-3 font-mono text-[11px] text-[#9A9FA8]">
+            <span className="inline-flex items-center gap-1">
+              <GitBranch className="h-3.5 w-3.5" strokeWidth={1.5} />
+              {selected.git_branch} ({selected.git_base_branch})
+            </span>
+            {selected.pr_url && <span>PR: {selected.pr_url}</span>}
+            {selected.latest_run?.summary_md && (
+              <span className="text-[#EDEDEF]">Run summary: {selected.latest_run.summary_md}</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showCreate && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleCreate}
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto border border-[#3A404D] bg-[#121418] p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-[#262A33] pb-2">
+              <span className="text-sm font-semibold text-[#EDEDEF]">{t.tasks.newTask}</span>
+              <button type="button" onClick={() => setShowCreate(false)} className="cursor-pointer">
+                <X className="h-4 w-4 text-[#9A9FA8]" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.title}</label>
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 text-xs text-[#EDEDEF]"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.priority}</label>
+                <select
+                  value={priority}
+                  onChange={(e) => setPriority(e.target.value)}
+                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                >
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="urgent">urgent</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.assignee}</label>
+                <select
+                  value={assignee}
+                  onChange={(e) => setAssignee(e.target.value)}
+                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                >
+                  <option value="">—</option>
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.slug}>
+                      {a.slug}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.branch}</label>
+                <input
+                  type="text"
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  placeholder="auto: task/id-slug"
+                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.description}</label>
+              <textarea
+                rows={4}
+                value={desc}
+                onChange={(e) => setDesc(e.target.value)}
+                className="w-full border border-[#262A33] bg-[#0C0D10] p-2 font-mono text-xs text-[#EDEDEF]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.acceptance}</label>
+              <textarea
+                rows={3}
+                value={criteria}
+                onChange={(e) => setCriteria(e.target.value)}
+                className="w-full border border-[#262A33] bg-[#0C0D10] p-2 font-mono text-xs text-[#EDEDEF]"
+              />
+            </div>
+
+            {tasks.length > 0 && (
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.dependencies}</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {tasks.map((tk) => (
+                    <button
+                      key={tk.id}
+                      type="button"
+                      onClick={() => toggleDep(tk.id)}
+                      className={`border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                        depIds.includes(tk.id)
+                          ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10]"
+                          : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
+                      }`}
+                    >
+                      #{tk.id}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {docs.length > 0 && (
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.linkedDocs}</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {docs.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => toggleDoc(d.id)}
+                      className={`border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                        docIds.includes(d.id)
+                          ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10]"
+                          : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
+                      }`}
+                    >
+                      {d.path}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="border border-[#262A33] bg-[#191C22] px-3 py-1.5 text-xs text-[#9A9FA8] cursor-pointer"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="submit"
+                className="bg-[#EDEDEF] px-4 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
+              >
+                {t.common.create}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {dispatchTarget && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleDispatch}
+            className="w-full max-w-md border border-[#3A404D] bg-[#121418] p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-[#262A33] pb-2">
+              <span className="text-sm font-semibold text-[#EDEDEF]">
+                {t.tasks.dispatchTitle} (#{dispatchTarget.id})
+              </span>
+              <button
+                type="button"
+                onClick={() => setDispatchTarget(null)}
+                className="cursor-pointer"
+              >
+                <X className="h-4 w-4 text-[#9A9FA8]" strokeWidth={1.5} />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.targetAgent}</label>
+              <select
+                required
+                value={dispatchAgent}
+                onChange={(e) => setDispatchAgent(e.target.value)}
+                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
+              >
+                {agents.map((a) => (
+                  <option key={a.id} value={a.slug}>
+                    {a.slug} ({a.runner_kind} · {a.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.instructions}</label>
+              <textarea
+                rows={4}
+                value={dispatchInstr}
+                onChange={(e) => setDispatchInstr(e.target.value)}
+                className="w-full border border-[#262A33] bg-[#0C0D10] p-2 font-mono text-xs text-[#EDEDEF]"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDispatchTarget(null)}
+                className="border border-[#262A33] bg-[#191C22] px-3 py-1.5 text-xs text-[#9A9FA8] cursor-pointer"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="submit"
+                className="bg-[#EDEDEF] px-4 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
+              >
+                {t.tasks.sendDispatch}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

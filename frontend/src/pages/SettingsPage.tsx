@@ -1,0 +1,193 @@
+import { useEffect, useState } from "react";
+import { getHubUrl, setHubUrl } from "../api/client";
+import type { Project } from "../api/types";
+import { useI18n } from "../i18n";
+import { isTauri, tauriInvoke } from "../lib/platform";
+
+interface Props {
+  project: Project | null;
+  onServerUrlChanged: () => void;
+}
+
+export function SettingsPage({ project, onServerUrlChanged }: Props) {
+  const { lang, setLang, t } = useI18n();
+  const [urlInput, setUrlInput] = useState(getHubUrl());
+  const [urlSaved, setUrlSaved] = useState(false);
+
+  // Per-project desktop runner config
+  const [repoPath, setRepoPath] = useState("");
+  const [useWorktree, setUseWorktree] = useState(true);
+  const [cliOverride, setCliOverride] = useState("");
+  const [runnerSaved, setRunnerSaved] = useState(false);
+  const tauriMode = isTauri();
+
+  useEffect(() => {
+    if (!project) return;
+    const raw = localStorage.getItem(`agenthub_runner_${project.slug}`);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        setRepoPath(parsed.repoPath || "");
+        setUseWorktree(parsed.useWorktree !== false);
+        setCliOverride(parsed.cliOverride || "");
+      } catch {
+        // Ignore
+      }
+    } else {
+      setRepoPath("");
+      setUseWorktree(true);
+      setCliOverride("");
+    }
+  }, [project?.slug]);
+
+  const handleSaveUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    setHubUrl(urlInput);
+    setUrlSaved(true);
+    window.setTimeout(() => setUrlSaved(false), 1500);
+    onServerUrlChanged();
+  };
+
+  const handleSaveRunner = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project) return;
+    localStorage.setItem(
+      `agenthub_runner_${project.slug}`,
+      JSON.stringify({ repoPath, useWorktree, cliOverride })
+    );
+    setRunnerSaved(true);
+    window.setTimeout(() => setRunnerSaved(false), 1500);
+  };
+
+  const handleVerifyRepo = async () => {
+    if (!tauriMode || !repoPath.trim()) return;
+    await tauriInvoke("check_git_repo", { repoPath: repoPath.trim() });
+  };
+
+  return (
+    <div className="max-w-2xl space-y-4">
+      <div className="border border-[#262A33] bg-[#121418] p-4 space-y-3">
+        <div className="text-xs font-semibold uppercase tracking-wider text-[#EDEDEF]">
+          {t.settings.language}
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setLang("en")}
+            className={`border px-3 py-1.5 text-xs cursor-pointer ${
+              lang === "en"
+                ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10] font-semibold"
+                : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
+            }`}
+          >
+            English
+          </button>
+          <button
+            type="button"
+            onClick={() => setLang("ru")}
+            className={`border px-3 py-1.5 text-xs cursor-pointer ${
+              lang === "ru"
+                ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10] font-semibold"
+                : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
+            }`}
+          >
+            Русский
+          </button>
+        </div>
+      </div>
+
+      <form
+        onSubmit={handleSaveUrl}
+        className="border border-[#262A33] bg-[#121418] p-4 space-y-3"
+      >
+        <div className="text-xs font-semibold uppercase tracking-wider text-[#EDEDEF]">
+          {t.settings.hubConnection}
+        </div>
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            className="flex-1 border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
+          />
+          <button
+            type="submit"
+            className="bg-[#EDEDEF] px-3 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
+          >
+            {urlSaved ? t.common.copied : t.settings.saveUrl}
+          </button>
+        </div>
+      </form>
+
+      <form
+        onSubmit={handleSaveRunner}
+        className="border border-[#262A33] bg-[#121418] p-4 space-y-3"
+      >
+        <div className="text-xs font-semibold uppercase tracking-wider text-[#EDEDEF]">
+          {t.settings.runnerTitle}
+        </div>
+        {!tauriMode && (
+          <div className="border border-[#262A33] bg-[#0C0D10] p-3 text-xs text-[#9A9FA8]">
+            {t.settings.runnerWebNote}
+          </div>
+        )}
+        {project && (
+          <>
+            <div>
+              <label className="mb-1 block text-[11px] text-[#9A9FA8]">
+                {t.settings.repoPath} ({project.slug})
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={repoPath}
+                  onChange={(e) => setRepoPath(e.target.value)}
+                  placeholder="/home/user/projects/my-repo"
+                  className="flex-1 border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                />
+                {tauriMode && (
+                  <button
+                    type="button"
+                    onClick={handleVerifyRepo}
+                    className="border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#EDEDEF] cursor-pointer"
+                  >
+                    Verify Git
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-[#EDEDEF] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useWorktree}
+                onChange={(e) => setUseWorktree(e.target.checked)}
+              />
+              <span>{t.settings.useWorktree}</span>
+            </label>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-[#9A9FA8]">
+                {t.settings.cliOverride}
+              </label>
+              <input
+                type="text"
+                value={cliOverride}
+                onChange={(e) => setCliOverride(e.target.value)}
+                placeholder="opencode / claude / codex / gemini"
+                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="bg-[#EDEDEF] px-3 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
+            >
+              {runnerSaved ? t.common.save : t.settings.saveRunner}
+            </button>
+          </>
+        )}
+      </form>
+    </div>
+  );
+}
