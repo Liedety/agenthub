@@ -1,4 +1,10 @@
+<div align="center">
+
+![AgentHub Banner](docs/banner.png)
+
 **English** | [Русский](README.ru.md)
+
+</div>
 
 # AgentHub
 

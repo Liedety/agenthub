@@ -132,11 +132,14 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
     <div className="flex min-h-screen items-center justify-center bg-[#0C0D10] p-4">
       <div className="w-full max-w-md border border-[#262A33] bg-[#121418] p-6">
         <div className="mb-5 flex items-center justify-between border-b border-[#262A33] pb-3">
-          <div>
-            <div className="font-mono text-xs uppercase tracking-widest text-[#9A9FA8]">
-              {t.appName}
+          <div className="flex items-center gap-3">
+            <img src="/logo.svg" alt="AH" className="h-8 w-8 border border-[#262A33]" />
+            <div>
+              <div className="font-mono text-xs uppercase tracking-widest text-[#9A9FA8]">
+                {t.appName}
+              </div>
+              <h1 className="mt-0.5 text-base font-semibold text-[#EDEDEF]">{title}</h1>
             </div>
-            <h1 className="mt-1 text-base font-semibold text-[#EDEDEF]">{title}</h1>
           </div>
           <div className="flex border border-[#262A33]">
             <button

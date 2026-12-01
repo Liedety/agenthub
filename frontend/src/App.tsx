@@ -234,9 +234,12 @@ export function App() {
       <aside className="flex w-[220px] shrink-0 flex-col border-r border-[#262A33] bg-[#121418]">
         <div className="border-b border-[#262A33] px-3.5 py-3">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-xs font-semibold uppercase tracking-widest text-[#EDEDEF]">
-              {t.appName}
-            </span>
+            <div className="flex items-center gap-2">
+              <img src="/logo.svg" alt="AH" className="h-5 w-5 border border-[#262A33]" />
+              <span className="font-mono text-xs font-semibold uppercase tracking-widest text-[#EDEDEF]">
+                {t.appName}
+              </span>
+            </div>
             <span
               title={wsOnline ? t.common.connected : t.common.disconnected}
               className="h-2 w-2 rounded-full"
