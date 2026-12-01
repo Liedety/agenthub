@@ -298,10 +298,27 @@ async def get_agent_mcp_configs(
         f'# Bash/Zsh (Linux):     export AGENTHUB_TOKEN="{tok}"\n'
     )
 
+    antigravity_json = json.dumps(
+        {
+            "mcpServers": {
+                "agenthub": {
+                    "url": mcp_url,
+                    "headers": {"Authorization": f"Bearer {tok}"},
+                }
+            }
+        },
+        indent=2,
+    )
+
     return {
         "agent_slug": agent.slug,
         "mcp_url": mcp_url,
         "configs": {
+            "antigravity": {
+                "file": "~/.gemini/config/mcp_config.json",
+                "format": "json",
+                "content": antigravity_json,
+            },
             "opencode": {
                 "file": "opencode.json",
                 "format": "json",

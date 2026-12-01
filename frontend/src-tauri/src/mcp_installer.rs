@@ -53,6 +53,17 @@ pub fn install_mcp_config(
     let auth_header = format!("Bearer {token}");
 
     match client_kind.as_str() {
+        "antigravity" => {
+            let p = home.join(".gemini").join("config").join("mcp_config.json");
+            upsert_json_server(
+                &p,
+                "mcpServers",
+                json!({
+                    "url": mcp_url,
+                    "headers": { "Authorization": auth_header }
+                }),
+            )
+        }
         "opencode" => {
             let p = home.join(".config").join("opencode").join("opencode.json");
             upsert_json_server(

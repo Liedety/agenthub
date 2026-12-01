@@ -13,6 +13,7 @@ from app.auth.security import decode_jwt_token, sha256_hex
 from app.db.models import Agent, ApiToken, Project, ProjectMember, User
 from app.db.session import get_db
 from app.services.errors import ForbiddenError, NotFoundError
+from app.services.events import event_hub
 
 ROLE_LEVELS = {"viewer": 0, "member": 1, "admin": 2}
 ALL_SCOPES = frozenset({"read", "write", "orchestrate", "runner"})
@@ -61,6 +62,8 @@ async def authenticate_pat(session: AsyncSession, raw_token: str) -> Principal |
         return None
 
     agent_slug: str | None = None
+    became_online_agent: Agent | None = None
+    project_ids_to_notify: list[uuid.UUID] = []
     if api_token.agent_id is not None:
         agent_res = await session.execute(select(Agent).where(Agent.id == api_token.agent_id))
         agent = agent_res.scalar_one_or_none()
@@ -70,9 +73,27 @@ async def authenticate_pat(session: AsyncSession, raw_token: str) -> Principal |
         agent.last_seen_at = datetime.now(timezone.utc)
         if agent.status == "offline":
             agent.status = "online"
+            became_online_agent = agent
+            pm_res = await session.execute(
+                select(ProjectMember.project_id).where(ProjectMember.user_id == agent.owner_user_id)
+            )
+            project_ids_to_notify = [r[0] for r in pm_res.all()]
 
     api_token.last_used_at = datetime.now(timezone.utc)
     await session.commit()
+
+    if became_online_agent is not None:
+        for pid in project_ids_to_notify:
+            await event_hub.broadcast_project(
+                pid,
+                "agent.status",
+                {
+                    "agent_id": str(became_online_agent.id),
+                    "agent_slug": became_online_agent.slug,
+                    "runner_connected": became_online_agent.runner_connected,
+                    "status": "online",
+                },
+            )
 
     return Principal(
         user_id=user.id,

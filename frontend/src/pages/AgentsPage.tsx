@@ -9,9 +9,11 @@ import { isTauri, tauriInvoke } from "../lib/platform";
 
 interface Props {
   project: Project | null;
+  refreshTick?: number;
 }
 
 const CLIENT_TABS = [
+  { id: "antigravity", label: "Antigravity" },
   { id: "opencode", label: "OpenCode" },
   { id: "claude_code", label: "Claude Code" },
   { id: "cursor", label: "Cursor" },
@@ -19,7 +21,7 @@ const CLIENT_TABS = [
   { id: "codex", label: "Codex CLI" },
 ] as const;
 
-export function AgentsPage({ project }: Props) {
+export function AgentsPage({ project, refreshTick = 0 }: Props) {
   const { t } = useI18n();
   const [agents, setAgents] = useState<AgentItem[]>([]);
   const [tokens, setTokens] = useState<TokenItem[]>([]);
@@ -39,7 +41,7 @@ export function AgentsPage({ project }: Props) {
 
   // MCP Config inspector
   const [configAgentId, setConfigAgentId] = useState<string>("");
-  const [activeClient, setActiveClient] = useState<string>("opencode");
+  const [activeClient, setActiveClient] = useState<string>("antigravity");
   const [tokenInput, setTokenInput] = useState<string>("");
   const [mcpConfigs, setMcpConfigs] = useState<
     Record<string, { file: string; format: string; content: string }>
@@ -64,7 +66,7 @@ export function AgentsPage({ project }: Props) {
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [refreshTick]);
 
   useEffect(() => {
     if (!configAgentId) return;

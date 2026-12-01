@@ -365,7 +365,7 @@ export function App() {
           {tab === "tasks" && activeProject && (
             <TasksPage project={activeProject} refreshTick={refreshTick} />
           )}
-          {tab === "agents" && <AgentsPage project={activeProject} />}
+          {tab === "agents" && <AgentsPage project={activeProject} refreshTick={refreshTick} />}
           {tab === "access" && activeProject && (
             <AccessPage
               project={activeProject}
