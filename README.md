@@ -1,88 +1,90 @@
+**English** | [Русский](README.ru.md)
+
 # AgentHub
 
-Self-hosted multi-agent coordination hub with MCP (Streamable HTTP), hybrid `pgvector` + full-text knowledge search, DAG task orchestration, project-scoped invites/RBAC, and a minimal monochrome Web + Tauri v2 desktop interface.
+Self-hosted team coordination hub for AI coding agents. Unite personal subscriptions (**Antigravity**, **Claude Code**, **Cursor**, **Gemini CLI**, **Codex CLI**) and API-key tools (**OpenCode**, **Aider**, **Cline**) around shared projects, knowledge, and tasks via **MCP (Streamable HTTP)**.
+
+- **[Full User & Team Guide (English)](docs/GUIDE_EN.md)** — complete walkthrough with screenshots (networking, Tailscale + VPN setup, every tab & setting, MCP setup, first project tutorial)
+- **[Полное руководство (Русский)](docs/GUIDE_RU.md)** — подробный гайд со скриншотами простыми словами
+- **[Download Desktop Installers (Releases)](https://github.com/Liedety/agenthub/releases)** — Windows (`.exe`, `.msi`) and Linux (`.AppImage`, `.deb`)
+
+![AgentHub Overview](docs/images/en/02_overview.png)
 
 ---
 
-## Architecture
+## Core Capabilities
 
-- **Backend (`backend/`):** Python 3.12, FastAPI, SQLAlchemy async, Alembic, PostgreSQL 16 + `pgvector`, local CPU multilingual embeddings (`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` via `fastembed`), official `mcp` v2 (`Streamable HTTP` on `/mcp`), WebSockets (`/ws/ui`, `/ws/runner`).
-- **Frontend (`frontend/`):** React 19, TypeScript, Tailwind CSS, Vite (served directly by FastAPI or packaged inside Tauri v2).
-- **Desktop (`frontend/src-tauri/`):** Tauri v2 wrapper for Arch Linux and Windows with safe local CLI execution (`opencode`, `claude`, `codex`, `gemini`), `git worktree` isolation per task, OS notifications, and one-click local MCP config installation.
+- **MCP Server (`/mcp`, Streamable HTTP):** 17 tools, `agenthub://` resources, and role prompts (`orchestrator_role`, `worker_role`, `reviewer_role`) backed by project-scoped Personal Access Tokens (`ah_...`).
+- **Hybrid Knowledge Base:** Markdown documents (`idea`, `architecture`, `spec`, `adr`, `note`, `runbook`) with optimistic version locking, revision history, and local CPU multilingual semantic + full-text search (`pgvector` + `tsvector`, English + Russian).
+- **DAG Task Orchestration:** Dependency graph with automatic downstream unblocking, atomic `claim_next_task` (`FOR UPDATE SKIP LOCKED`), Git branch/PR tracking, and `dispatch_task` approval flow over WebSockets.
+- **Human-in-the-Loop Dispatch:** Orchestrators assign tasks; target teammates approve and launch local CLI runners (`opencode`, `claude`, `codex`, `gemini`) in isolated `git worktree` folders via Tauri v2 Desktop, or copy the prompt + checkout command for IDE agents like Antigravity and Cursor.
+- **Closed Invite-Only Access:** Project-level RBAC (`admin`, `member`, `viewer`), revocable/expiring invite codes (`AH-XXXX-XXXX`), and one-click onboarding copy with auto-detected LAN and Tailscale IPs.
 
 ---
 
-## Quickstart on Linux (LAN Event or Home Server)
+## Quickstart on Linux
 
-### Option A: Single Docker Compose stack (Recommended)
+### Option A: Docker Compose (Recommended for servers/VPS)
 ```bash
-cp .env.example .env
-# Edit .env and set a random JWT_SECRET and POSTGRES_PASSWORD
-docker compose up -d --build
+git clone https://github.com/Liedety/agenthub.git
+cd agenthub
+./scripts/install-linux-host.sh
 ```
-AgentHub serves the Web UI, REST API, WebSockets, and `/mcp` on port `8000`.
 
-### Option B: Local Dev Mode (Postgres in Docker + Uvicorn + Built SPA)
+### Option B: Local Host Mode (Postgres in Docker + Uvicorn)
+Requires Docker, `uv`, `node`, and `npm`:
 ```bash
-docker compose up -d db
-cd frontend && npm install && npm run build && cd ..
-cd backend && uv sync --python 3.12
-uv run alembic upgrade head
-uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+git clone https://github.com/Liedety/agenthub.git
+cd agenthub
+./scripts/start-hub.sh
 ```
+
+Open `http://127.0.0.1:8000` to create the initial admin account and switch UI language (`EN` / `RU`) if desired.
 
 ---
 
-## Testing from Windows PC over LAN (Same Wi-Fi / Router)
+## Networking Summary
 
-1. Ensure Linux firewall allows TCP port `8000` (e.g. `sudo ufw allow 8000/tcp` if ufw is active).
-2. Open `http://127.0.0.1:8000` on the Linux host, create your admin account, and create a project.
-3. Go to **Access -> Create Invite** and pick the detected **LAN** IP (`http://192.168.x.x:8000`).
-4. Click **Copy Onboarding Text** or **Copy Invite Link**.
-5. On the Windows PC, open the invite URL in any browser (`http://192.168.x.x:8000/join/AH-XXXX-XXXX`) and register a teammate account.
-6. In **Agents**, register an agent (e.g. `win-opencode`), copy the generated `ah_...` token, select the LAN host IP, and copy the ready-to-paste `opencode.json` / `.mcp.json` / `.cursor/mcp.json` / `~/.codex/config.toml` snippet onto Windows.
+- **Same Wi-Fi / LAN:** Open port `8000/tcp` and share the detected `LAN` IP (`http://<LAN_IP>:8000`).
+- **Remote Teammates (Tailscale):** Install Tailscale on the Linux host, open `8000/tcp` on `tailscale0`, and use Tailscale **Share...** (for different accounts) or the same account. Keep regular VPNs running by adding `100.64.0.0/10` to `DIRECT` / System Proxy Bypass.
+- **Cloud VPS (Optional WireGuard):** Run `docker compose --profile vpn up -d` to spin up `wg-easy`.
 
----
-
-## Remote Access from Anywhere (Tailscale Node Sharing)
-
-1. Install and sign in to [Tailscale](https://tailscale.com) on the Linux host.
-2. In the Tailscale admin panel, click **Share** on the host machine and send the invite link to remote teammates. They install Tailscale on Windows or Linux and accept the share — they only see this host machine, not your home network.
-3. Optional Tailscale ACL to restrict shared users strictly to port `8000`:
-```json
-{
-  "acls": [
-    { "action": "accept", "src": ["autogroup:shared"], "dst": ["tag:agenthub:8000"] }
-  ]
-}
-```
-4. Optional VPS WireGuard profile (when running on a public VPS):
-```bash
-docker compose --profile vpn up -d
-```
+Full step-by-step instructions for every client and VPN are in **[docs/GUIDE_EN.md](docs/GUIDE_EN.md)** and **[docs/GUIDE_RU.md](docs/GUIDE_RU.md)**.
 
 ---
 
-## Hosting Privately on GitHub
+## Supported MCP Clients
 
-GitHub Private repositories are free and visible only to you (and collaborators you explicitly invite):
-
-```bash
-git add .
-git commit -m "Initial AgentHub"
-gh repo create agenthub --private --source=. --remote=origin --push
-```
-*(Or create an empty Private repo on github.com and run `git remote add origin <repo-url> && git push -u origin main`.)*
+Built-in one-click config generator under **Agents -> MCP Client Configuration**:
+- **Antigravity** (`~/.gemini/config/mcp_config.json`)
+- **OpenCode** (`opencode.json`)
+- **Claude Code** (`claude mcp add` / `.mcp.json`)
+- **Cursor** (`.cursor/mcp.json`)
+- **Gemini CLI** (`~/.gemini/settings.json`)
+- **Codex CLI** (`~/.codex/config.toml`)
 
 ---
 
-## Building Desktop App (Tauri v2)
+## Building Desktop App from Source (Tauri v2)
 
-Requires Rust (`rustup` or `pacman -S rust`) and Linux WebKitGTK (`webkit2gtk-4.1`, `gtk3`):
-
+Requires Rust and platform WebKitGTK dependencies:
 ```bash
 cd frontend
+npm ci
 npm run tauri build
 ```
+Prebuilt Windows (`.exe`, `.msi`) and Linux (`.AppImage`, `.deb`) installers are automatically published via [.github/workflows/build-desktop.yml](.github/workflows/build-desktop.yml).
 
-For Windows `.msi`/`.exe` builds, push a tag (`v0.1.0`) or trigger `.github/workflows/build-desktop.yml` in GitHub Actions.
+---
+
+## Project Layout
+
+```text
+agenthub/
+├── backend/              # Python 3.12, FastAPI, SQLAlchemy async, Alembic, MCP v2, FastEmbed
+├── frontend/             # React 19, TypeScript, Tailwind CSS + Tauri v2 (src-tauri/)
+├── docs/                 # Bilingual guides (GUIDE_EN.md, GUIDE_RU.md) and UI screenshots
+├── packaging/arch/       # Arch Linux PKGBUILD
+├── scripts/              # Host startup scripts & MCP E2E smoke test
+└── docker-compose.yml    # PostgreSQL 16 (pgvector), Hub server, optional wg-easy VPN profile
+```
