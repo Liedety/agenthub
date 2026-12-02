@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  ArrowUpCircle,
   Bell,
   BookOpen,
   Bot,
@@ -17,7 +18,15 @@ import type { PendingDispatch, Project, User } from "./api/types";
 import { connectUiWebSocket } from "./api/ws";
 import { DispatchApprovalModal } from "./components/DispatchApprovalModal";
 import { useI18n } from "./i18n";
-import { sendDesktopNotification } from "./lib/platform";
+import {
+  checkGitHubUpdate,
+  getHostNetworkInfo,
+  getLocalServerStatus,
+  type HostServerStatus,
+  isTauri,
+  sendDesktopNotification,
+  type UpdateCheckResult,
+} from "./lib/platform";
 import { AccessPage } from "./pages/AccessPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { AuthPage } from "./pages/AuthPage";
@@ -36,6 +45,7 @@ function readJoinCodeFromPath(): string {
 
 export function App() {
   const { t } = useI18n();
+  const tauriMode = isTauri();
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [initialInviteCode] = useState(readJoinCodeFromPath);
@@ -47,6 +57,11 @@ export function App() {
   const [tab, setTab] = useState<TabId>("overview");
   const [wsOnline, setWsOnline] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+
+  // Desktop Host Server + Updater state
+  const [hostStatus, setHostStatus] = useState<HostServerStatus | null>(null);
+  const [hostTailscaleIp, setHostTailscaleIp] = useState<string | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
 
   // Pending dispatches
   const [pendingDispatches, setPendingDispatches] = useState<PendingDispatch[]>([]);
@@ -62,6 +77,25 @@ export function App() {
   // Join project modal (when already logged in)
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState("");
+
+  const syncHostSidebar = useCallback(
+    async (explicitStatus?: HostServerStatus) => {
+      if (!tauriMode) return;
+      try {
+        const st = explicitStatus || (await getLocalServerStatus());
+        setHostStatus(st);
+        if (st.running) {
+          const net = await getHostNetworkInfo(st.port);
+          setHostTailscaleIp(net.tailscale_ip);
+        } else {
+          setHostTailscaleIp(null);
+        }
+      } catch {
+        // Ignore
+      }
+    },
+    [tauriMode]
+  );
 
   const loadProjects = useCallback(async (preferredSlug?: string) => {
     const list = await apiRequest<Project[]>("/api/projects");
@@ -121,6 +155,17 @@ export function App() {
   useEffect(() => {
     void bootstrapSession();
   }, [bootstrapSession]);
+
+  useEffect(() => {
+    if (!user || !tauriMode) return;
+    void syncHostSidebar();
+    const timer = window.setTimeout(() => {
+      void checkGitHubUpdate()
+        .then(setUpdateCheck)
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [user, tauriMode, syncHostSidebar]);
 
   useEffect(() => {
     if (!user) return;
@@ -306,6 +351,50 @@ export function App() {
           })}
         </nav>
 
+        {(tauriMode || updateCheck?.has_update) && (
+          <div className="space-y-1.5 border-t border-[#262A33] p-2">
+            {tauriMode && (
+              <button
+                type="button"
+                onClick={() => setTab("settings")}
+                title={hostTailscaleIp ? `Tailscale: ${hostTailscaleIp}` : undefined}
+                className="flex w-full items-center justify-between border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-[11px] hover:border-[#3A404D] cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5 text-[#EDEDEF]">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{
+                      backgroundColor: hostStatus?.running ? "#3D9970" : "#656B76",
+                    }}
+                  />
+                  {hostStatus?.running
+                    ? `${t.host.sidebarRunning} :${hostStatus.port}`
+                    : t.host.sidebarOff}
+                </span>
+                {hostStatus?.running && hostTailscaleIp && (
+                  <span className="truncate pl-1 text-[10px] text-[#9A9FA8]">
+                    {hostTailscaleIp}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {updateCheck?.has_update && (
+              <button
+                type="button"
+                onClick={() => setTab("settings")}
+                className="flex w-full items-center justify-between border border-[#EDEDEF] bg-[#191C22] px-2.5 py-1.5 font-mono text-[11px] text-[#EDEDEF] hover:bg-[#262A33] cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <ArrowUpCircle className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  {t.updater.sidebarBadge}
+                </span>
+                <span>v{updateCheck.latest_version}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {pendingDispatches.length > 0 && (
           <div className="border-t border-[#262A33] p-2">
             <button
@@ -379,6 +468,9 @@ export function App() {
           {tab === "settings" && (
             <SettingsPage
               project={activeProject}
+              initialUpdateCheck={updateCheck}
+              onUpdateChecked={setUpdateCheck}
+              onHostStatusChanged={(st) => void syncHostSidebar(st)}
               onServerUrlChanged={() => void bootstrapSession()}
             />
           )}

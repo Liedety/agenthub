@@ -1,15 +1,31 @@
 import { useEffect, useState } from "react";
 import { getHubUrl, setHubUrl } from "../api/client";
 import type { Project } from "../api/types";
+import { HostServerPanel } from "../components/HostServerPanel";
+import { UpdatePanel } from "../components/UpdatePanel";
 import { useI18n } from "../i18n";
-import { isTauri, tauriInvoke } from "../lib/platform";
+import {
+  type HostServerStatus,
+  isTauri,
+  tauriInvoke,
+  type UpdateCheckResult,
+} from "../lib/platform";
 
 interface Props {
   project: Project | null;
+  initialUpdateCheck?: UpdateCheckResult | null;
+  onUpdateChecked?: (res: UpdateCheckResult) => void;
+  onHostStatusChanged?: (st: HostServerStatus) => void;
   onServerUrlChanged: () => void;
 }
 
-export function SettingsPage({ project, onServerUrlChanged }: Props) {
+export function SettingsPage({
+  project,
+  initialUpdateCheck = null,
+  onUpdateChecked,
+  onHostStatusChanged,
+  onServerUrlChanged,
+}: Props) {
   const { lang, setLang, t } = useI18n();
   const [urlInput, setUrlInput] = useState(getHubUrl());
   const [urlSaved, setUrlSaved] = useState(false);
@@ -66,6 +82,17 @@ export function SettingsPage({ project, onServerUrlChanged }: Props) {
 
   return (
     <div className="max-w-2xl space-y-4">
+      <HostServerPanel
+        onServerStarted={(localUrl) => {
+          setUrlInput(localUrl);
+          setHubUrl(localUrl);
+          onServerUrlChanged();
+        }}
+        onStatusChanged={onHostStatusChanged}
+      />
+
+      <UpdatePanel initialCheck={initialUpdateCheck} onUpdateChecked={onUpdateChecked} />
+
       <div className="border border-[#262A33] bg-[#121418] p-4 space-y-3">
         <div className="text-xs font-semibold uppercase tracking-wider text-[#EDEDEF]">
           {t.settings.language}

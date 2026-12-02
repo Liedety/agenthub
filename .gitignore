@@ -8,6 +8,13 @@ node_modules/
 frontend/dist/
 frontend/src-tauri/target/
 frontend/src-tauri/gen/
+frontend/src-tauri/binaries/*
+!frontend/src-tauri/binaries/.gitkeep
+backend/build_pyinstaller/
+backend/dist_pyinstaller/
+backend/*.spec
+downloads/
+*.AppImage
 .fastembed_cache/
 *.bak
 *.log

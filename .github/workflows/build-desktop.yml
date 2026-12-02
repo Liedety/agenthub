@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "Release tag to attach installers to"
         required: false
-        default: "v0.1.0"
+        default: "v0.2.0"
   push:
     tags:
       - "v*"
@@ -34,6 +34,12 @@ jobs:
         with:
           node-version: "22"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install Linux Tauri dependencies
@@ -51,9 +57,17 @@ jobs:
             file \
             xdg-utils
 
-      - name: Install frontend dependencies
+      - name: Install frontend dependencies and build SPA
         working-directory: frontend
-        run: npm ci
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build embedded Python server sidecar
+        working-directory: backend
+        run: |
+          uv sync --python 3.12 --group sidecar
+          uv run --group sidecar python ../scripts/build_sidecar.py --target ${{ matrix.target }}
 
       - name: Build Windows installers (.msi, .exe)
         if: matrix.os == 'windows-latest'
@@ -64,6 +78,7 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         working-directory: frontend
         env:
+          # Preserve appended PyInstaller ELF archive inside AppImage and .deb
           NO_STRIP: "true"
         run: npm run tauri build -- --bundles deb,appimage
 
@@ -102,10 +117,19 @@ jobs:
             echo "No installer files found" >&2
             exit 1
           fi
+          cat <<EOF > release_notes.txt
+          AgentHub $RELEASE_TAG
+
+          Built-in 1-click Hub Server inside Desktop App (Windows & Linux), Tailscale + LAN IP detection, and in-app GitHub Releases updater.
+
+          - Windows: *.exe (NSIS) / *.msi
+          - Linux: *.AppImage (portable + in-app self-update) / *.deb
+          EOF
+          sed -i 's/^          //' release_notes.txt
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
           else
             gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
               --title "AgentHub $RELEASE_TAG" \
-              --notes "Desktop installers for Windows (.exe, .msi) and Linux (.AppImage, .deb)."
+              --notes-file release_notes.txt
           fi

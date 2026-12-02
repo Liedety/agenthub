@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from datetime import datetime, timezone
 from typing import Sequence
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -500,16 +501,16 @@ async def update_task(
     return payload
 
 
-async def claim_next_task(
+_CLAIM_LOCK = asyncio.Lock()
+
+
+async def _claim_next_task_impl(
     session: AsyncSession,
     project: Project,
     principal: Principal,
     *,
     capabilities: Sequence[str] = (),
 ) -> dict | None:
-    if principal.agent_id is None:
-        raise ForbiddenError("Only an agent token can claim tasks atomically")
-
     priority_rank = case(
         (Task.priority == "urgent", 4),
         (Task.priority == "high", 3),
@@ -524,6 +525,7 @@ async def claim_next_task(
         .exists()
     )
 
+    is_pg = session.get_bind().dialect.name == "postgresql"
     stmt = (
         select(Task)
         .where(
@@ -533,9 +535,10 @@ async def claim_next_task(
             ~unfinished_dep,
         )
         .order_by(priority_rank.desc(), Task.id.asc())
-        .with_for_update(skip_locked=True)
         .limit(10)
     )
+    if is_pg:
+        stmt = stmt.with_for_update(skip_locked=True)
     candidates = list((await session.execute(stmt)).scalars().all())
     cap_set = {c.strip().lower() for c in capabilities if c.strip()}
 
@@ -549,12 +552,20 @@ async def claim_next_task(
     if chosen is None:
         return None
 
-    chosen.assigned_agent_id = principal.agent_id
-    chosen.status = "in_progress"
-    chosen.updated_at = datetime.now(timezone.utc)
+    chosen_id = chosen.id
+    now = datetime.now(timezone.utc)
+    upd = await session.execute(
+        update(Task)
+        .where(Task.id == chosen_id, Task.status == "ready")
+        .values(assigned_agent_id=principal.agent_id, status="in_progress", updated_at=now)
+    )
+    if upd.rowcount != 1:
+        await session.rollback()
+        return None
+
     run = TaskRun(
         id=uuid.uuid4(),
-        task_id=chosen.id,
+        task_id=chosen_id,
         agent_id=principal.agent_id,
         requested_by_agent_id=principal.agent_id,
         requested_by_user_id=principal.user_id,
@@ -562,15 +573,34 @@ async def claim_next_task(
         approval_status="approved",
         status="running",
         git_branch=chosen.git_branch,
-        started_at=datetime.now(timezone.utc),
+        started_at=now,
     )
     session.add(run)
     await session.commit()
     await session.refresh(chosen)
-    ctx = await get_task_context(session, project, chosen.id)
+    ctx = await get_task_context(session, project, chosen_id)
     ctx["run_id"] = str(run.id)
     await event_hub.broadcast_project(project.id, "task.updated", ctx["task"])
     return ctx
+
+
+async def claim_next_task(
+    session: AsyncSession,
+    project: Project,
+    principal: Principal,
+    *,
+    capabilities: Sequence[str] = (),
+) -> dict | None:
+    if principal.agent_id is None:
+        raise ForbiddenError("Only an agent token can claim tasks atomically")
+    if session.get_bind().dialect.name == "sqlite":
+        async with _CLAIM_LOCK:
+            return await _claim_next_task_impl(
+                session, project, principal, capabilities=capabilities
+            )
+    return await _claim_next_task_impl(
+        session, project, principal, capabilities=capabilities
+    )
 
 
 async def build_dispatch_prompt(

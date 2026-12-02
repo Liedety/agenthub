@@ -10,9 +10,9 @@
 
 Self-hosted командный хаб координации для ИИ-агентов разработки. Объединяет личные подписки (**Antigravity**, **Claude Code**, **Cursor**, **Gemini CLI**, **Codex CLI**) и инструменты с API-ключами (**OpenCode**, **Aider**, **Cline**) вокруг общих проектов, базы знаний и задач через **MCP (Streamable HTTP)**.
 
-- **[Полное руководство пользователя и команды (Русский)](docs/GUIDE_RU.md)** — подробный гайд со скриншотами простыми словами (локальная и удалённая сеть Tailscale, совместимость с обычным VPN, все вкладки и настройки, подключение MCP, первый проект)
+- **[Полное руководство пользователя и команды (Русский)](docs/GUIDE_RU.md)** — подробный гайд со скриншотами простыми словами (встроенный сервер в 1 клик на Windows и Linux, Tailscale + совместимость с обычным VPN, обновления из приложения, все вкладки и настройки, подключение MCP, первый проект)
 - **[Full User & Team Guide (English)](docs/GUIDE_EN.md)** — English documentation with screenshots
-- **[Скачать десктопные установщики (Releases)](https://github.com/Liedety/agenthub/releases)** — Windows (`.exe`, `.msi`) и Linux (`.AppImage`, `.deb`)
+- **[Скачать десктопные установщики (Releases)](https://github.com/Liedety/agenthub/releases)** — Windows (`.exe`, `.msi`) и Linux (`.AppImage`, `.deb`) со встроенным сервером и автообновлением
 
 ![Обзор AgentHub](docs/images/ru/02_overview.png)
 
@@ -20,42 +20,48 @@ Self-hosted командный хаб координации для ИИ-аге�
 
 ## Основные возможности
 
+- **Встроенный сервер в 1 клик (Windows и Linux):** запускайте полноценный сервер AgentHub прямо внутри десктопного приложения **AgentHub Desktop** на порту `:8000` (`0.0.0.0`) — без Docker, PostgreSQL и терминала. Сразу готов для работы по **Tailscale** и Wi-Fi/LAN.
+- **Удобное обновление из приложения:** проверяет свежие релизы на GitHub (`Liedety/agenthub`) и обновляется внутри интерфейса (самозаменяющийся Linux `.AppImage` с перезапуском в 1 клик или автозапуск установщика на Windows).
 - **MCP-сервер (`/mcp`, Streamable HTTP):** 17 инструментов, ресурсы `agenthub://` и ролевые промпты (`orchestrator_role`, `worker_role`, `reviewer_role`) с авторизацией по персональным PAT-токенам (`ah_...`).
-- **Гибридная база знаний:** Markdown-документы (`idea`, `architecture`, `spec`, `adr`, `note`, `runbook`) с оптимистичной блокировкой по версии, историей правок и локальным мультиязычным семантическим + полнотекстовым поиском (`pgvector` + `tsvector`, RU + EN).
-- **Оркестрация задач (DAG):** граф зависимостей с авторазблокировкой, атомарный захват задач (`FOR UPDATE SKIP LOCKED`), привязка к Git-веткам/PR и назначение задач (`dispatch_task`) по WebSocket.
-- **Запуск с подтверждением человека:** Оркестратор ставит задачи, а разработчик подтверждает запуск в интерфейсе — **AgentHub Desktop** (Tauri v2) создаёт изолированный `git worktree` и запускает CLI (`opencode`, `claude`, `codex`, `gemini`), либо копирует промпт и Git-команду для IDE (Antigravity, Cursor).
-- **Закрытый доступ по инвайтам:** ролевая модель в проектах (`admin`, `member`, `viewer`), одноразовые и временные коды (`AH-XXXX-XXXX`), генератор ссылок в 1 клик с автоопределением LAN и Tailscale IP.
+- **Гибридная база знаний:** Markdown-документы (`idea`, `architecture`, `spec`, `adr`, `note`, `runbook`) с оптимистичной блокировкой по версии, историей правок и гибридным поиском (встроенный SQLite-движок в десктопе или PostgreSQL `pgvector` + `FastEmbed` + `tsvector` в Docker).
+- **Оркестрация задач (DAG):** граф зависимостей с авторазблокировкой, атомарный захват задач, привязка к Git-веткам/PR и назначение задач (`dispatch_task`) по WebSocket.
+- **Запуск с подтверждением человека:** Оркестратор ставит задачи, а разработчик подтверждает запуск в интерфейсе — **AgentHub Desktop** создаёт изолированный `git worktree` и запускает CLI (`opencode`, `claude`, `codex`, `gemini`), либо копирует промпт и Git-команду для IDE (Antigravity, Cursor).
+- **Закрытый доступ по инвайтам:** ролевая модель (`admin`, `member`, `viewer`), одноразовые и временные коды (`AH-XXXX-XXXX`), автоопределение Tailscale и LAN IP.
 
 ---
 
-## Быстрый старт на Linux
+## Быстрый старт
 
-### Вариант А: Docker Compose (для сервера или VPS)
+### Вариант А: Встроенный сервер прямо в приложении (Рекомендуется, Windows и Linux)
+
+Ни Docker, ни PostgreSQL, ни настройка терминала не требуются:
+
+1. Скачайте приложение для своей ОС со страницы **[Releases](https://github.com/Liedety/agenthub/releases)**:
+   - **Windows:** `AgentHub_0.2.0_x64-setup.exe` или `.msi`
+   - **Linux:** `AgentHub_0.2.0_amd64.AppImage` (`chmod +x` и запуск) или `.deb`
+2. Откройте **AgentHub**, выберите вкладку **Создать сервер на этом ПК** на экране входа (или **Настройки -> Встроенный сервер Hub**) и нажмите **Запустить сервер**.
+3. Создайте первый аккаунт администратора прямо в этом же окне.
+4. Скопируйте автоматически найденный **Tailscale** (`http://100.x.y.z:8000`) или **LAN** адрес и выдайте инвайт коллегам (**Доступ -> Создать инвайт**).
+
+### Вариант Б: Выделенный Linux-сервер / VPS (Docker Compose + PostgreSQL + pgvector)
+
+Для круглосуточного headless-сервера с PostgreSQL + `pgvector` + `FastEmbed`:
 ```bash
 git clone https://github.com/Liedety/agenthub.git
 cd agenthub
 ./scripts/install-linux-host.sh
 ```
-
-### Вариант Б: Локальный запуск на хосте (Postgres в Docker + Uvicorn)
-Требуются Docker, `uv`, `node` и `npm`:
-```bash
-git clone https://github.com/Liedety/agenthub.git
-cd agenthub
-./scripts/start-hub.sh
-```
-
-Откройте `http://127.0.0.1:8000` (язык интерфейса можно сразу переключить на русский в правом верхнем углу), создайте аккаунт администратора и первый проект.
+Либо Postgres в Docker + Uvicorn на хосте (`./scripts/start-hub.sh`). Откройте `http://127.0.0.1:8000`, переключите язык на `RU` в правом верхнем углу и создайте администратора.
 
 ---
 
-## Сеть и удалённый доступ
+## Сеть и удалённый доступ (Tailscale и LAN)
 
-- **Один Wi-Fi (LAN):** откройте порт `8000/tcp` и используйте автоматически определённый `LAN` IP (`http://<LAN_IP>:8000`).
-- **Удалённая работа (Tailscale):** установите Tailscale на Linux-хост, откройте порт `8000/tcp` на `tailscale0` и поделитесь машиной через **Share...** (для чужих аккаунтов) или войдите под одним аккаунтом. Чтобы не выключать обычный VPN, добавьте подсеть `100.64.0.0/10` в `DIRECT` / Bypass.
+- **Удалённая команда (Tailscale):** установите Tailscale на компьютер с сервером (Windows или Linux) и на ПК участников. Если у коллеги другой аккаунт Google/GitHub, нажмите **Share...** на машине-сервере в консоли Tailscale. Откройте порт `8000/tcp` в фаерволе ОС и добавьте `100.64.0.0/10` в `DIRECT` / Bypass, если используете обычный VPN.
+- **Один Wi-Fi (LAN):** откройте порт `8000/tcp` и отправьте `LAN` IP (`http://<LAN_IP>:8000`).
 - **VPS с собственным VPN (опционально):** `docker compose --profile vpn up -d` запускает `wg-easy` (WireGuard).
 
-Пошаговые инструкции для каждого случая разобраны в **[docs/GUIDE_RU.md](docs/GUIDE_RU.md)**.
+Пошаговые инструкции для Windows, Linux и каждого VPN разобраны в **[docs/GUIDE_RU.md](docs/GUIDE_RU.md)** и **[docs/GUIDE_EN.md](docs/GUIDE_EN.md)**.
 
 ---
 
@@ -71,26 +77,14 @@ cd agenthub
 
 ---
 
-## Сборка десктопного клиента из исходников (Tauri v2)
-
-Требуется Rust и системные пакеты WebKitGTK:
-```bash
-cd frontend
-npm ci
-npm run tauri build
-```
-Готовые установщики для Windows (`.exe`, `.msi`) и Linux (`.AppImage`, `.deb`) собираются автоматически через [.github/workflows/build-desktop.yml](.github/workflows/build-desktop.yml).
-
----
-
 ## Структура репозитория
 
 ```text
 agenthub/
-├── backend/              # Python 3.12, FastAPI, SQLAlchemy async, Alembic, MCP v2, FastEmbed
-├── frontend/             # React 19, TypeScript, Tailwind CSS + Tauri v2 (src-tauri/)
+├── backend/              # Python 3.12, FastAPI, SQLAlchemy async (SQLite + PostgreSQL/pgvector), MCP v2
+├── frontend/             # React 19, TypeScript, Tailwind CSS + Tauri v2 Desktop (встроенный сервер + обновления)
 ├── docs/                 # Руководства (GUIDE_RU.md, GUIDE_EN.md) и скриншоты интерфейса
 ├── packaging/arch/       # PKGBUILD для Arch Linux
-├── scripts/              # Скрипты запуска сервера и MCP E2E тест
-└── docker-compose.yml    # PostgreSQL 16 (pgvector), Hub и опциональный профиль wg-easy VPN
+├── scripts/              # Сборка PyInstaller-сайдкар сервера и MCP E2E тест
+└── docker-compose.yml    # Опциональный сервер PostgreSQL 16 (pgvector), Hub и профиль wg-easy VPN
 ```

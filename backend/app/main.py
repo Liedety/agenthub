@@ -15,7 +15,7 @@ import app.mcp_server.resources  # noqa: F401
 import app.mcp_server.tools  # noqa: F401
 from app.api import agents, auth, documents, messages, projects, system, tasks, ws
 from app.config import get_settings
-from app.db.session import dispose_engine
+from app.db.session import dispose_engine, init_db_if_sqlite
 from app.mcp_server.server import MCPAuthASGIApp, mcp
 from app.services.errors import AppError
 
@@ -24,6 +24,7 @@ mcp_asgi_app = MCPAuthASGIApp(mcp)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    await init_db_if_sqlite()
     async with mcp.session_manager.run():
         yield
     await dispose_engine()
@@ -32,7 +33,7 @@ async def lifespan(_app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(
         title="AgentHub",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
     )
 

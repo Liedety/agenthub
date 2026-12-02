@@ -1,7 +1,18 @@
 import { useEffect, useState } from "react";
 import { apiRequest, getHubUrl, setHubUrl, setJwt } from "../api/client";
 import type { User } from "../api/types";
+import { HostServerPanel } from "../components/HostServerPanel";
 import { useI18n } from "../i18n";
+import {
+  APP_VERSION,
+  checkGitHubUpdate,
+  getHostConfig,
+  getLocalServerStatus,
+  isTauri,
+  openExternalUrl,
+  startLocalServer,
+  type UpdateCheckResult,
+} from "../lib/platform";
 
 interface Props {
   initialInviteCode?: string;
@@ -10,7 +21,9 @@ interface Props {
 
 export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
   const { t, lang, setLang } = useI18n();
+  const tauriMode = isTauri();
   const [serverUrl, setServerUrl] = useState(getHubUrl());
+  const [authTab, setAuthTab] = useState<"connect" | "host">("connect");
   const [mode, setMode] = useState<"setup" | "login" | "invite">(
     initialInviteCode ? "invite" : "login"
   );
@@ -25,26 +38,59 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
 
-  const checkSetup = async () => {
+  const checkSetup = async (overrideUrl?: string) => {
     try {
-      setHubUrl(serverUrl);
+      const target = (overrideUrl ?? serverUrl).trim();
+      if (target) {
+        setHubUrl(target);
+      }
       const res = await apiRequest<{ needs_setup: boolean }>("/api/auth/setup-status", {
         auth: false,
       });
       if (res.needs_setup && !initialInviteCode) {
         setMode("setup");
-      } else if (!initialInviteCode && mode === "setup") {
-        setMode("login");
+      } else if (!initialInviteCode) {
+        setMode((prev) => (prev === "setup" ? "login" : prev));
       }
     } catch {
-      // Server unreachable until user fixes URL
+      // Server unreachable until user starts local server or fixes URL
     }
   };
 
   useEffect(() => {
-    void checkSetup();
-  }, []);
+    if (!tauriMode) {
+      void checkSetup();
+      return;
+    }
+
+    const bootstrapDesktop = async () => {
+      try {
+        const [st, cfg] = await Promise.all([getLocalServerStatus(), getHostConfig()]);
+        if (st.running) {
+          setServerUrl(st.local_url);
+          setHubUrl(st.local_url);
+          await checkSetup(st.local_url);
+        } else if (cfg.auto_start && !initialInviteCode) {
+          setAuthTab("host");
+          const started = await startLocalServer(cfg.port);
+          setServerUrl(started.local_url);
+          setHubUrl(started.local_url);
+          await checkSetup(started.local_url);
+        } else {
+          await checkSetup();
+        }
+      } catch {
+        await checkSetup();
+      }
+    };
+
+    void bootstrapDesktop();
+    void checkGitHubUpdate()
+      .then(setUpdateInfo)
+      .catch(() => {});
+  }, [tauriMode]);
 
   useEffect(() => {
     if (mode !== "invite" || inviteCode.trim().length < 6) {
@@ -130,8 +176,8 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#0C0D10] p-4">
-      <div className="w-full max-w-md border border-[#262A33] bg-[#121418] p-6">
-        <div className="mb-5 flex items-center justify-between border-b border-[#262A33] pb-3">
+      <div className="w-full max-w-lg border border-[#262A33] bg-[#121418] p-6">
+        <div className="mb-4 flex items-center justify-between border-b border-[#262A33] pb-3">
           <div className="flex items-center gap-3">
             <img src="/logo.svg" alt="AH" className="h-8 w-8 border border-[#262A33]" />
             <div>
@@ -163,6 +209,46 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
           </div>
         </div>
 
+        {tauriMode && (
+          <div className="mb-4 grid grid-cols-2 border border-[#262A33]">
+            <button
+              type="button"
+              onClick={() => setAuthTab("connect")}
+              className={`py-1.5 text-xs cursor-pointer ${
+                authTab === "connect"
+                  ? "bg-[#EDEDEF] font-semibold text-[#0C0D10]"
+                  : "bg-[#0C0D10] text-[#9A9FA8] hover:text-[#EDEDEF]"
+              }`}
+            >
+              {t.auth.connectTab}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthTab("host")}
+              className={`border-l border-[#262A33] py-1.5 text-xs cursor-pointer ${
+                authTab === "host"
+                  ? "bg-[#EDEDEF] font-semibold text-[#0C0D10]"
+                  : "bg-[#0C0D10] text-[#9A9FA8] hover:text-[#EDEDEF]"
+              }`}
+            >
+              {t.auth.hostTab}
+            </button>
+          </div>
+        )}
+
+        {tauriMode && authTab === "host" && (
+          <div className="mb-4">
+            <HostServerPanel
+              compact
+              onServerStarted={(localUrl) => {
+                setServerUrl(localUrl);
+                setHubUrl(localUrl);
+                void checkSetup(localUrl);
+              }}
+            />
+          </div>
+        )}
+
         <p className="mb-4 text-xs text-[#9A9FA8]">{subtitle}</p>
 
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -177,10 +263,10 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
               />
               <button
                 type="button"
-                onClick={checkSetup}
+                onClick={() => void checkSetup()}
                 className="border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#EDEDEF] hover:border-[#3A404D] cursor-pointer"
               >
-                Check
+                {t.auth.checkBtn}
               </button>
             </div>
           </div>
@@ -259,8 +345,8 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
           </button>
         </form>
 
-        {mode !== "setup" && (
-          <div className="mt-4 border-t border-[#262A33] pt-3 text-center">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#262A33] pt-3">
+          {mode !== "setup" ? (
             <button
               type="button"
               onClick={() => {
@@ -271,8 +357,22 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
             >
               {mode === "invite" ? t.auth.haveAccount : t.auth.useInvite}
             </button>
-          </div>
-        )}
+          ) : (
+            <span className="font-mono text-[11px] text-[#656B76]">v{APP_VERSION}</span>
+          )}
+
+          {updateInfo?.has_update ? (
+            <button
+              type="button"
+              onClick={() => void openExternalUrl(updateInfo.release_url)}
+              className="border border-[#3A404D] bg-[#191C22] px-2 py-0.5 font-mono text-[11px] text-[#EDEDEF] hover:border-[#EDEDEF] cursor-pointer"
+            >
+              {t.updater.sidebarBadge}: v{updateInfo.latest_version}
+            </button>
+          ) : mode !== "setup" ? (
+            <span className="font-mono text-[11px] text-[#656B76]">v{APP_VERSION}</span>
+          ) : null}
+        </div>
       </div>
     </div>
   );
