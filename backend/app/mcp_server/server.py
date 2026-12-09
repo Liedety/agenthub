@@ -14,7 +14,8 @@ mcp = MCPServer(
     name="AgentHub",
     instructions=(
         "AgentHub is the shared project brain and task orchestrator. "
-        "Start by calling list_projects or get_project_overview, search existing specs via search_knowledge, "
+        "Start by calling get_agent_brief(project_slug) for fast 1-call context loading "
+        "(or list_projects if unknown), search existing specs via search_knowledge, "
         "and load full task context via get_task_context before modifying code."
     ),
     resource_security=ResourceSecurity(

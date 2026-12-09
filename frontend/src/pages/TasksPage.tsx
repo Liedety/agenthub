@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { GitBranch, Plus, Send, X } from "lucide-react";
+import { GitBranch, Pencil, Plus, Send, Trash2, X } from "lucide-react";
 import { apiRequest } from "../api/client";
 import type { AgentItem, DocSummary, Project, TaskItem } from "../api/types";
 import { CopyButton } from "../components/CopyButton";
@@ -13,6 +13,16 @@ interface Props {
 }
 
 const COLUMNS = ["ready", "dispatched", "in_progress", "in_review", "blocked", "done"] as const;
+const ALL_STATUSES = [
+  "backlog",
+  "ready",
+  "dispatched",
+  "in_progress",
+  "in_review",
+  "blocked",
+  "done",
+  "cancelled",
+] as const;
 
 export function TasksPage({ project, refreshTick }: Props) {
   const { t } = useI18n();
@@ -22,6 +32,8 @@ export function TasksPage({ project, refreshTick }: Props) {
   const [view, setView] = useState<"table" | "board">("table");
   const [selected, setSelected] = useState<TaskItem | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [taskError, setTaskError] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   // Create form
   const [title, setTitle] = useState("");
@@ -32,6 +44,18 @@ export function TasksPage({ project, refreshTick }: Props) {
   const [assignee, setAssignee] = useState("");
   const [depIds, setDepIds] = useState<number[]>([]);
   const [docIds, setDocIds] = useState<string[]>([]);
+
+  // Edit modal
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [editCriteria, setEditCriteria] = useState("");
+  const [editPriority, setEditPriority] = useState("medium");
+  const [editAssignee, setEditAssignee] = useState("");
+  const [editBranch, setEditBranch] = useState("");
+  const [editPrUrl, setEditPrUrl] = useState("");
+  const [editDepIds, setEditDepIds] = useState<number[]>([]);
+  const [editDocIds, setEditDocIds] = useState<string[]>([]);
 
   // Dispatch modal
   const [dispatchTarget, setDispatchTarget] = useState<TaskItem | null>(null);
@@ -47,16 +71,22 @@ export function TasksPage({ project, refreshTick }: Props) {
     setTasks(tRes);
     setAgents(aRes);
     setDocs(dRes);
-    if (selected) {
-      const updated = tRes.find((x) => x.id === selected.id) || null;
-      setSelected(updated);
-    }
+    setSelected((prev) => (prev ? tRes.find((x) => x.id === prev.id) || null : null));
   };
 
   useEffect(() => {
     setSelected(null);
+    setEditing(false);
+    setConfirmDeleteId(null);
+    setTaskError("");
     void load();
-  }, [project.slug, refreshTick]);
+  }, [project.slug]);
+
+  useEffect(() => {
+    if (refreshTick > 0) {
+      void load();
+    }
+  }, [refreshTick]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,11 +131,72 @@ export function TasksPage({ project, refreshTick }: Props) {
   };
 
   const updateStatus = async (taskId: number, status: string) => {
-    await apiRequest(`/api/projects/${project.slug}/tasks/${taskId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status }),
-    });
-    await load();
+    setTaskError("");
+    try {
+      await apiRequest(`/api/projects/${project.slug}/tasks/${taskId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      await load();
+    } catch (err) {
+      setTaskError(err instanceof Error ? err.message : "Failed to update task status");
+    }
+  };
+
+  const openEditModal = (task: TaskItem) => {
+    setTaskError("");
+    setEditTitle(task.title);
+    setEditDesc(task.description_md);
+    setEditCriteria(task.acceptance_criteria_md);
+    setEditPriority(task.priority);
+    setEditAssignee(task.assigned_agent_slug || "");
+    setEditBranch(task.git_branch);
+    setEditPrUrl(task.pr_url || "");
+    setEditDepIds(task.depends_on.map((d) => d.id));
+    setEditDocIds([...task.linked_doc_ids]);
+    setEditing(true);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected || !editTitle.trim()) return;
+    setTaskError("");
+    try {
+      await apiRequest(`/api/projects/${project.slug}/tasks/${selected.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title: editTitle.trim(),
+          description_md: editDesc,
+          acceptance_criteria_md: editCriteria,
+          priority: editPriority,
+          assigned_agent_slug: editAssignee || null,
+          clear_assignee: !editAssignee,
+          git_branch: editBranch.trim(),
+          pr_url: editPrUrl.trim(),
+          depends_on_task_ids: editDepIds,
+          linked_doc_ids: editDocIds,
+        }),
+      });
+      setEditing(false);
+      await load();
+    } catch (err) {
+      setTaskError(err instanceof Error ? err.message : "Failed to save task");
+    }
+  };
+
+  const handleDeleteTask = async (taskId: number) => {
+    setTaskError("");
+    try {
+      await apiRequest(`/api/projects/${project.slug}/tasks/${taskId}`, {
+        method: "DELETE",
+      });
+      setConfirmDeleteId(null);
+      setSelected(null);
+      setEditing(false);
+      await load();
+    } catch (err) {
+      setTaskError(err instanceof Error ? err.message : "Failed to delete task");
+    }
   };
 
   const toggleDep = (id: number) => {
@@ -113,6 +204,26 @@ export function TasksPage({ project, refreshTick }: Props) {
   };
   const toggleDoc = (id: string) => {
     setDocIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+  const toggleEditDep = (id: number) => {
+    setEditDepIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+  const toggleEditDoc = (id: string) => {
+    setEditDocIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const buildTaskPrompt = (task: TaskItem) => {
+    const base = task.git_base_branch || project.default_branch || "main";
+    const branchLine = task.git_branch ? `Branch: ${task.git_branch} (base: ${base})\n` : "";
+    return (
+      `Project: ${project.name} (${project.slug})\n` +
+      `Task #${task.id}: ${task.title}\n` +
+      branchLine +
+      `\nProtocol:\n` +
+      `1. Call get_task_context(project_slug="${project.slug}", task_id=${task.id}) via AgentHub MCP.\n` +
+      `2. Work on git branch ${task.git_branch || base} from ${base}.\n` +
+      `3. Report result via complete_task_run(project_slug="${project.slug}", task_id=${task.id}, summary_md="...", status="in_review").`
+    );
   };
 
   return (
@@ -263,6 +374,11 @@ export function TasksPage({ project, refreshTick }: Props) {
 
       {selected && (
         <div className="border border-[#3A404D] bg-[#121418] p-4 space-y-3">
+          {taskError && (
+            <div className="border border-[#B84A4A] bg-[#0C0D10] px-3 py-2 text-xs text-[#B84A4A]">
+              {taskError}
+            </div>
+          )}
           <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#262A33] pb-3">
             <div>
               <div className="flex items-center gap-2">
@@ -281,36 +397,91 @@ export function TasksPage({ project, refreshTick }: Props) {
                   label={t.tasks.copyGitCmd}
                 />
               )}
-              {project.my_role !== "viewer" && selected.is_unblocked && selected.status !== "done" && (
+              <CopyButton text={buildTaskPrompt(selected)} label={t.tasks.copyPrompt} />
+              {project.my_role !== "viewer" && (
                 <>
+                  <select
+                    aria-label={t.tasks.changeStatus}
+                    value={selected.status}
+                    onChange={(e) => void updateStatus(selected.id, e.target.value)}
+                    className="border border-[#262A33] bg-[#0C0D10] px-2 py-1 font-mono text-xs text-[#EDEDEF]"
+                  >
+                    {ALL_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
-                    onClick={() => {
-                      setDispatchTarget(selected);
-                      setDispatchAgent(
-                        selected.assigned_agent_slug ||
-                          agents.find((a) => a.role === "worker")?.slug ||
-                          agents[0]?.slug ||
-                          ""
-                      );
-                    }}
-                    className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-2.5 py-1 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] cursor-pointer"
+                    onClick={() => openEditModal(selected)}
+                    className="inline-flex items-center gap-1 border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] hover:border-[#3A404D] cursor-pointer"
                   >
-                    <Send className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    {t.tasks.dispatch}
+                    <Pencil className="h-3 w-3" strokeWidth={1.5} />
+                    {t.common.edit}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void updateStatus(selected.id, "done")}
-                    className="border border-[#3D9970] bg-[#191C22] px-2.5 py-1 text-xs text-[#3D9970] hover:bg-[#20242C] cursor-pointer"
-                  >
-                    {t.tasks.markDone}
-                  </button>
+                  {selected.is_unblocked && selected.status !== "done" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDispatchTarget(selected);
+                          setDispatchAgent(
+                            selected.assigned_agent_slug ||
+                              agents.find((a) => a.role === "worker")?.slug ||
+                              agents[0]?.slug ||
+                              ""
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-2.5 py-1 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] cursor-pointer"
+                      >
+                        <Send className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        {t.tasks.dispatch}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void updateStatus(selected.id, "done")}
+                        className="border border-[#3D9970] bg-[#191C22] px-2.5 py-1 text-xs text-[#3D9970] hover:bg-[#20242C] cursor-pointer"
+                      >
+                        {t.tasks.markDone}
+                      </button>
+                    </>
+                  )}
+                  {confirmDeleteId === selected.id ? (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteTask(selected.id)}
+                        className="border border-[#B84A4A] bg-[#B84A4A] px-2.5 py-1 text-xs font-semibold text-[#0C0D10] cursor-pointer"
+                      >
+                        {t.common.confirmDelete}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="border border-[#262A33] bg-[#191C22] px-2 py-1 text-xs text-[#9A9FA8] cursor-pointer"
+                      >
+                        {t.common.cancel}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(selected.id)}
+                      className="inline-flex items-center gap-1 border border-[#262A33] bg-[#191C22] px-2 py-1 text-xs text-[#B84A4A] hover:border-[#B84A4A] cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" strokeWidth={1.5} />
+                      {t.tasks.deleteTask}
+                    </button>
+                  )}
                 </>
               )}
               <button
                 type="button"
-                onClick={() => setSelected(null)}
+                onClick={() => {
+                  setConfirmDeleteId(null);
+                  setSelected(null);
+                }}
                 className="text-[#9A9FA8] hover:text-[#EDEDEF] cursor-pointer"
               >
                 <X className="h-4 w-4" strokeWidth={1.5} />
@@ -488,6 +659,168 @@ export function TasksPage({ project, refreshTick }: Props) {
                 className="bg-[#EDEDEF] px-4 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
               >
                 {t.common.create}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editing && selected && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
+          <form
+            onSubmit={handleSaveEdit}
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto border border-[#3A404D] bg-[#121418] p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-[#262A33] pb-2">
+              <span className="text-sm font-semibold text-[#EDEDEF]">
+                {t.tasks.editTask} (#{selected.id})
+              </span>
+              <button type="button" onClick={() => setEditing(false)} className="cursor-pointer">
+                <X className="h-4 w-4 text-[#9A9FA8]" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.title}</label>
+              <input
+                type="text"
+                required
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 text-xs text-[#EDEDEF]"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.priority}</label>
+                <select
+                  value={editPriority}
+                  onChange={(e) => setEditPriority(e.target.value)}
+                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                >
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="urgent">urgent</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.assignee}</label>
+                <select
+                  value={editAssignee}
+                  onChange={(e) => setEditAssignee(e.target.value)}
+                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                >
+                  <option value="">{t.tasks.clearAssignee}</option>
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.slug}>
+                      {a.slug}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.branch}</label>
+                <input
+                  type="text"
+                  value={editBranch}
+                  onChange={(e) => setEditBranch(e.target.value)}
+                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.prUrl}</label>
+              <input
+                type="text"
+                value={editPrUrl}
+                onChange={(e) => setEditPrUrl(e.target.value)}
+                placeholder="https://github.com/..."
+                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.description}</label>
+              <textarea
+                rows={4}
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                className="w-full border border-[#262A33] bg-[#0C0D10] p-2 font-mono text-xs text-[#EDEDEF]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.acceptance}</label>
+              <textarea
+                rows={3}
+                value={editCriteria}
+                onChange={(e) => setEditCriteria(e.target.value)}
+                className="w-full border border-[#262A33] bg-[#0C0D10] p-2 font-mono text-xs text-[#EDEDEF]"
+              />
+            </div>
+
+            {tasks.some((tk) => tk.id !== selected.id) && (
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.dependencies}</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {tasks
+                    .filter((tk) => tk.id !== selected.id)
+                    .map((tk) => (
+                      <button
+                        key={tk.id}
+                        type="button"
+                        onClick={() => toggleEditDep(tk.id)}
+                        className={`border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                          editDepIds.includes(tk.id)
+                            ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10]"
+                            : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
+                        }`}
+                      >
+                        #{tk.id}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {docs.length > 0 && (
+              <div>
+                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.linkedDocs}</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {docs.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => toggleEditDoc(d.id)}
+                      className={`border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                        editDocIds.includes(d.id)
+                          ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10]"
+                          : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
+                      }`}
+                    >
+                      {d.path}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="border border-[#262A33] bg-[#191C22] px-3 py-1.5 text-xs text-[#9A9FA8] cursor-pointer"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="submit"
+                className="bg-[#EDEDEF] px-4 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
+              >
+                {t.common.save}
               </button>
             </div>
           </form>

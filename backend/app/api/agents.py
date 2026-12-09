@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/api", tags=["agents"])
 
 VALID_AGENT_ROLES = frozenset({"orchestrator", "worker", "reviewer"})
 VALID_RUNNER_KINDS = frozenset(
-    {"opencode", "claude_code", "codex", "gemini_cli", "cursor", "custom"}
+    {"antigravity", "opencode", "claude_code", "codex", "gemini_cli", "cursor", "custom"}
 )
 _AGENT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,118}$")
 
@@ -41,6 +42,10 @@ class UpdateAgentRequest(BaseModel):
     runner_kind: str | None = None
     capabilities: list[str] | None = None
     status: str | None = None
+
+
+class RotateTokenRequest(BaseModel):
+    revoke_previous: bool = True
 
 
 def _agent_dict(agent: Agent, owner_username: str = "", project_slug: str | None = None) -> dict:
@@ -214,6 +219,59 @@ async def delete_agent(
     await session.delete(agent)
     await session.commit()
     return {"deleted": True, "id": str(agent_id)}
+
+
+@router.post("/agents/{agent_id}/rotate-token", status_code=status.HTTP_201_CREATED)
+async def rotate_agent_token(
+    agent_id: uuid.UUID,
+    body: RotateTokenRequest,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    res = await session.execute(select(Agent).where(Agent.id == agent_id))
+    agent = res.scalar_one_or_none()
+    if agent is None:
+        raise NotFoundError("Agent not found")
+    if agent.owner_user_id != principal.user_id and not principal.is_admin:
+        raise ForbiddenError("Only the agent owner can rotate tokens for this agent")
+
+    now = datetime.now(timezone.utc)
+    revoked_count = 0
+    if body.revoke_previous:
+        tok_res = await session.execute(
+            select(ApiToken).where(
+                ApiToken.agent_id == agent.id,
+                ApiToken.revoked_at.is_(None),
+            )
+        )
+        for existing_tok in tok_res.scalars().all():
+            existing_tok.revoked_at = now
+            revoked_count += 1
+
+    scopes = ["read", "write", "orchestrate", "runner"]
+    raw_token, prefix, token_hash = generate_pat_token()
+    tok = ApiToken(
+        id=uuid.uuid4(),
+        user_id=principal.user_id,
+        agent_id=agent.id,
+        project_id=agent.project_id,
+        name=f"{agent.slug}-mcp",
+        token_prefix=prefix,
+        token_hash=token_hash,
+        scopes=scopes,
+    )
+    session.add(tok)
+    await session.commit()
+    await session.refresh(tok)
+    return {
+        "id": str(tok.id),
+        "agent_id": str(agent.id),
+        "agent_slug": agent.slug,
+        "token": raw_token,
+        "token_prefix": prefix,
+        "scopes": list(tok.scopes),
+        "revoked_count": revoked_count,
+    }
 
 
 @router.get("/agents/{agent_id}/mcp-config")

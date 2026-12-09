@@ -13,7 +13,7 @@ import {
   Shield,
   X,
 } from "lucide-react";
-import { apiRequest, getJwt, setJwt } from "./api/client";
+import { apiRequest, getHubUrl, getJwt, setJwt } from "./api/client";
 import type { PendingDispatch, Project, User } from "./api/types";
 import { connectUiWebSocket } from "./api/ws";
 import { DispatchApprovalModal } from "./components/DispatchApprovalModal";
@@ -188,6 +188,9 @@ export function App() {
           ev.type.startsWith("project.") ||
           ev.type.startsWith("agent.")
         ) {
+          if (ev.type === "project.created" || ev.type === "project.updated") {
+            void loadProjects();
+          }
           setRefreshTick((n) => n + 1);
           void loadPendingApprovals();
         }
@@ -262,6 +265,17 @@ export function App() {
   }
 
   const activeProject = projects.find((p) => p.slug === activeSlug) || null;
+
+  let remoteHostLabel = "";
+  try {
+    const parsedUrl = new URL(getHubUrl());
+    const h = parsedUrl.hostname;
+    if (h !== "127.0.0.1" && h !== "localhost" && h !== "0.0.0.0" && h !== "::1") {
+      remoteHostLabel = h;
+    }
+  } catch {
+    // Ignore invalid URL
+  }
 
   const navItems: { id: TabId; label: string; icon: typeof LayoutDashboard; needsProject?: boolean }[] =
     [
@@ -357,19 +371,33 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setTab("settings")}
-                title={hostTailscaleIp ? `Tailscale: ${hostTailscaleIp}` : undefined}
+                title={
+                  hostStatus?.running && hostTailscaleIp
+                    ? `Tailscale: ${hostTailscaleIp}`
+                    : getHubUrl()
+                }
                 className="flex w-full items-center justify-between border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-[11px] hover:border-[#3A404D] cursor-pointer"
               >
-                <span className="inline-flex items-center gap-1.5 text-[#EDEDEF]">
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-[#EDEDEF]">
                   <span
-                    className="h-2 w-2 rounded-full"
+                    className="h-2 w-2 shrink-0 rounded-full"
                     style={{
-                      backgroundColor: hostStatus?.running ? "#3D9970" : "#656B76",
+                      backgroundColor: hostStatus?.running
+                        ? "#3D9970"
+                        : remoteHostLabel
+                        ? wsOnline
+                          ? "#3D9970"
+                          : "#656B76"
+                        : "#656B76",
                     }}
                   />
-                  {hostStatus?.running
-                    ? `${t.host.sidebarRunning} :${hostStatus.port}`
-                    : t.host.sidebarOff}
+                  <span className="truncate">
+                    {hostStatus?.running
+                      ? `${t.host.sidebarRunning} :${hostStatus.port}`
+                      : remoteHostLabel
+                      ? `${t.host.sidebarClient} · ${remoteHostLabel}`
+                      : t.host.sidebarOff}
+                  </span>
                 </span>
                 {hostStatus?.running && hostTailscaleIp && (
                   <span className="truncate pl-1 text-[10px] text-[#9A9FA8]">

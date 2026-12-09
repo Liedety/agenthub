@@ -135,7 +135,7 @@ async def main() -> None:
                 await session.initialize()
                 tools_res = await session.list_tools()
                 tool_names = {t.name for t in tools_res.tools}
-                assert len(tool_names) == 17, f"Expected 17 tools, got {len(tool_names)}: {tool_names}"
+                assert len(tool_names) == 21, f"Expected 21 tools, got {len(tool_names)}: {tool_names}"
                 print(f"[OK] MCP initialized with {len(tool_names)} tools")
 
                 prompts_res = await session.list_prompts()
@@ -189,7 +189,57 @@ async def main() -> None:
                     )
                 )
                 assert disp["task_id"] == t1["id"]
-                print(f"[OK] Orchestrator created spec, tasks #{t1['id']} -> #{t2['id']}, and dispatched #{t1['id']}")
+
+                # Test update_project, get_agent_brief, delete_task, and scoped create_project rejection
+                upd_proj = _parse_tool_json(
+                    await session.call_tool(
+                        "update_project",
+                        {
+                            "project_slug": proj_slug,
+                            "git_remote_url": "https://github.com/example/smoke-site.git",
+                            "default_branch": "main",
+                        },
+                    )
+                )
+                assert upd_proj["git_remote_url"] == "https://github.com/example/smoke-site.git"
+
+                brief = _parse_tool_json(
+                    await session.call_tool("get_agent_brief", {"project_slug": proj_slug})
+                )
+                assert brief["project"]["slug"] == proj_slug
+                assert len(brief["active_tasks"]) >= 2
+
+                t3 = _parse_tool_json(
+                    await session.call_tool(
+                        "create_task", {"project_slug": proj_slug, "title": "Temp blocker"}
+                    )
+                )
+                t4 = _parse_tool_json(
+                    await session.call_tool(
+                        "create_task",
+                        {
+                            "project_slug": proj_slug,
+                            "title": "Blocked on temp",
+                            "depends_on_task_ids": [t3["id"]],
+                        },
+                    )
+                )
+                assert t4["status"] == "blocked"
+                del_t3 = _parse_tool_json(
+                    await session.call_tool(
+                        "delete_task", {"project_slug": proj_slug, "task_id": t3["id"]}
+                    )
+                )
+                assert del_t3["deleted"] is True and t4["id"] in del_t3["unblocked_task_ids"]
+                await session.call_tool("delete_task", {"project_slug": proj_slug, "task_id": t4["id"]})
+
+                bad_create_proj = await session.call_tool(
+                    "create_project", {"name": "Blocked Scoped", "slug": f"bad-{suffix}"}
+                )
+                assert bad_create_proj.is_error, "Project-scoped token must not create new projects"
+                print(
+                    f"[OK] Orchestrator verified 21 tools (brief/update_project/delete_task/scoped-guard) & dispatched #{t1['id']}"
+                )
 
     # 4. Outsider isolation check over MCP
     async with httpx2.AsyncClient(
@@ -207,7 +257,14 @@ async def main() -> None:
                     "read_document", {"project_slug": proj_slug, "path": "specs/auth.md"}
                 )
                 assert bad_read.is_error, "Outsider should not be able to read another project's doc"
-                print("[OK] Outsider MCP project isolation verified")
+                own_proj = _parse_tool_json(
+                    await session.call_tool(
+                        "create_project",
+                        {"name": f"Out Site {suffix}", "slug": f"out-site-{suffix}"},
+                    )
+                )
+                assert own_proj["slug"] == f"out-site-{suffix}"
+                print("[OK] Outsider MCP isolation + global create_project verified")
 
     # 5. Worker MCP session: search, resource read, prompt, complete -> unblocks #t2
     async with httpx2.AsyncClient(

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Sequence
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -498,6 +498,63 @@ async def update_task(
     payload = (await serialize_tasks(session, [task]))[0]
     payload["unblocked_task_ids"] = unblocked
     await event_hub.broadcast_project(project.id, "task.updated", payload)
+    return payload
+
+
+async def delete_task(
+    session: AsyncSession, project: Project, task_id: int
+) -> dict:
+    task = await _get_task(session, project.id, task_id)
+
+    dep_res = await session.execute(
+        select(TaskDependency.task_id).where(TaskDependency.depends_on_task_id == task.id)
+    )
+    dependent_ids = list(dict.fromkeys(r[0] for r in dep_res.all()))
+
+    await session.execute(
+        delete(TaskDependency).where(
+            (TaskDependency.task_id == task.id) | (TaskDependency.depends_on_task_id == task.id)
+        )
+    )
+    await session.execute(delete(TaskRun).where(TaskRun.task_id == task.id))
+    await session.execute(
+        update(Message).where(Message.task_id == task.id).values(task_id=None)
+    )
+    await session.execute(
+        update(Task).where(Task.parent_task_id == task.id).values(parent_task_id=None)
+    )
+    await session.delete(task)
+    await session.flush()
+
+    unblocked_ids: list[int] = []
+    unblocked_tasks: list[Task] = []
+    if dependent_ids:
+        deps_map = await _load_task_deps_map(session, dependent_ids)
+        tres = await session.execute(select(Task).where(Task.id.in_(dependent_ids)))
+        now = datetime.now(timezone.utc)
+        for dep_task in tres.scalars().all():
+            if dep_task.status in ("blocked", "backlog"):
+                deps = deps_map.get(dep_task.id, [])
+                if all(d_status == "done" for _, _, d_status in deps):
+                    dep_task.status = "ready"
+                    dep_task.updated_at = now
+                    unblocked_ids.append(dep_task.id)
+                    unblocked_tasks.append(dep_task)
+
+    await session.commit()
+
+    payload = {
+        "deleted": True,
+        "id": task_id,
+        "project_id": str(project.id),
+        "unblocked_task_ids": unblocked_ids,
+    }
+    await event_hub.broadcast_project(project.id, "task.deleted", payload)
+    if unblocked_tasks:
+        for t in unblocked_tasks:
+            await session.refresh(t)
+        for item in await serialize_tasks(session, unblocked_tasks):
+            await event_hub.broadcast_project(project.id, "task.updated", item)
     return payload
 
 

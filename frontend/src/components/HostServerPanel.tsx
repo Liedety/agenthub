@@ -29,6 +29,7 @@ export function HostServerPanel({ compact = false, onServerStarted, onStatusChan
   const [netInfo, setNetInfo] = useState<HostNetworkInfo | null>(null);
   const [portInput, setPortInput] = useState("8000");
   const [autoStart, setAutoStart] = useState(false);
+  const [minimizeToTray, setMinimizeToTray] = useState(true);
   const [logs, setLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -42,6 +43,7 @@ export function HostServerPanel({ compact = false, onServerStarted, onStatusChan
       setStatus(st);
       setLogs(st.logs || []);
       setAutoStart(cfg.auto_start);
+      setMinimizeToTray(cfg.minimize_to_tray !== false);
       setPortInput(String(effectivePort));
       if (st.last_error) {
         setError(st.last_error);
@@ -99,7 +101,16 @@ export function HostServerPanel({ compact = false, onServerStarted, onStatusChan
   const handleToggleAutoStart = async (checked: boolean) => {
     setAutoStart(checked);
     try {
-      await setHostConfig(checked, parsedPort);
+      await setHostConfig(checked, parsedPort, minimizeToTray);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed saving host config");
+    }
+  };
+
+  const handleToggleMinimizeToTray = async (checked: boolean) => {
+    setMinimizeToTray(checked);
+    try {
+      await setHostConfig(autoStart, parsedPort, checked);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed saving host config");
     }
@@ -109,7 +120,7 @@ export function HostServerPanel({ compact = false, onServerStarted, onStatusChan
     setError("");
     setBusy(true);
     try {
-      await setHostConfig(autoStart, parsedPort);
+      await setHostConfig(autoStart, parsedPort, minimizeToTray);
       const next = await startLocalServer(parsedPort);
       setStatus(next);
       setLogs(next.logs || []);
@@ -224,14 +235,24 @@ export function HostServerPanel({ compact = false, onServerStarted, onStatusChan
       </div>
 
       {!compact && (
-        <label className="inline-flex items-center gap-2 text-xs text-[#EDEDEF] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={autoStart}
-            onChange={(e) => void handleToggleAutoStart(e.target.checked)}
-          />
-          <span>{t.host.autoStartLabel}</span>
-        </label>
+        <div className="space-y-1.5">
+          <label className="flex items-center gap-2 text-xs text-[#EDEDEF] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoStart}
+              onChange={(e) => void handleToggleAutoStart(e.target.checked)}
+            />
+            <span>{t.host.autoStartLabel}</span>
+          </label>
+          <label className="flex items-center gap-2 text-xs text-[#9A9FA8] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={minimizeToTray}
+              onChange={(e) => void handleToggleMinimizeToTray(e.target.checked)}
+            />
+            <span>{t.host.minimizeToTray}</span>
+          </label>
+        </div>
       )}
 
       {error && (

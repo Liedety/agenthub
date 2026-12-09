@@ -22,7 +22,7 @@ export interface AgentItem {
   slug: string;
   display_name: string;
   role: "orchestrator" | "worker" | "reviewer";
-  runner_kind: "opencode" | "claude_code" | "codex" | "gemini_cli" | "cursor" | "custom";
+  runner_kind: "antigravity" | "opencode" | "claude_code" | "codex" | "gemini_cli" | "cursor" | "custom";
   capabilities: string[];
   status: "online" | "busy" | "offline";
   runner_connected: boolean;

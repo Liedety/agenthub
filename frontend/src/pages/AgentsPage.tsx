@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { Activity, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { apiRequest, getHubUrl } from "../api/client";
 import type { AgentItem, NetworkAddress, Project, TokenItem } from "../api/types";
 import { CopyButton } from "../components/CopyButton";
 import { StatusBadge } from "../components/StatusBadge";
 import { useI18n } from "../i18n";
-import { isTauri, tauriInvoke } from "../lib/platform";
+import { APP_VERSION, formatRelativeTime, isTauri, tauriInvoke } from "../lib/platform";
 
 interface Props {
   project: Project | null;
@@ -21,8 +21,33 @@ const CLIENT_TABS = [
   { id: "codex", label: "Codex CLI" },
 ] as const;
 
+async function parseMcpHttpResponse(resp: Response): Promise<Record<string, unknown>> {
+  const text = await resp.text();
+  const ct = resp.headers.get("content-type") || "";
+  if (
+    ct.includes("text/event-stream") ||
+    text.trimStart().startsWith("event:") ||
+    text.trimStart().startsWith("data:")
+  ) {
+    const dataLines = text
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim())
+      .filter(Boolean);
+    for (let i = dataLines.length - 1; i >= 0; i -= 1) {
+      try {
+        return JSON.parse(dataLines[i]) as Record<string, unknown>;
+      } catch {
+        // Check preceding frame
+      }
+    }
+    throw new Error(`Invalid SSE response: ${text.slice(0, 120)}`);
+  }
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
 export function AgentsPage({ project, refreshTick = 0 }: Props) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [agents, setAgents] = useState<AgentItem[]>([]);
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [addresses, setAddresses] = useState<NetworkAddress[]>([]);
@@ -32,11 +57,12 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
   const [slug, setSlug] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState("worker");
-  const [runnerKind, setRunnerKind] = useState("opencode");
+  const [runnerKind, setRunnerKind] = useState("antigravity");
   const [caps, setCaps] = useState("");
   const [scopeProject, setScopeProject] = useState(true);
   const [issueToken, setIssueToken] = useState(true);
   const [freshToken, setFreshToken] = useState<string | null>(null);
+  const [tokensByAgent, setTokensByAgent] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
 
   // MCP Config inspector
@@ -46,6 +72,12 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
   const [mcpConfigs, setMcpConfigs] = useState<
     Record<string, { file: string; format: string; content: string }>
   >({});
+  const [installFeedback, setInstallFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
+  const [rotating, setRotating] = useState(false);
+  const [testingMcp, setTestingMcp] = useState(false);
+  const [mcpTestResult, setMcpTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Standalone PAT mint
   const [tokenName, setTokenName] = useState("");
@@ -70,7 +102,8 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
 
   useEffect(() => {
     if (!configAgentId) return;
-    const tok = tokenInput.trim() || freshToken || "<YOUR_AGENTHUB_PAT_TOKEN>";
+    const tok =
+      tokenInput.trim() || tokensByAgent[configAgentId] || "<YOUR_AGENTHUB_PAT_TOKEN>";
     void apiRequest<{
       configs: Record<string, { file: string; format: string; content: string }>;
     }>(
@@ -78,7 +111,14 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
         selectedHostUrl
       )}&token=${encodeURIComponent(tok)}`
     ).then((res) => setMcpConfigs(res.configs));
-  }, [configAgentId, selectedHostUrl, tokenInput, freshToken]);
+  }, [configAgentId, selectedHostUrl, tokenInput, tokensByAgent]);
+
+  const handleSelectAgent = (id: string) => {
+    setConfigAgentId(id);
+    setInstallFeedback(null);
+    setMcpTestResult(null);
+    setTokenInput(tokensByAgent[id] || "");
+  };
 
   const handleCreateAgent = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,10 +140,14 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
         }),
       });
       if (created.issued_token) {
-        setFreshToken(created.issued_token);
-        setTokenInput(created.issued_token);
+        const tok = created.issued_token;
+        setTokensByAgent((prev) => ({ ...prev, [created.id]: tok }));
+        setFreshToken(tok);
+        setTokenInput(tok);
       }
       setConfigAgentId(created.id);
+      setInstallFeedback(null);
+      setMcpTestResult(null);
       setSlug("");
       setDisplayName("");
       setCaps("");
@@ -115,7 +159,16 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
 
   const handleDeleteAgent = async (id: string) => {
     await apiRequest(`/api/agents/${id}`, { method: "DELETE" });
-    if (configAgentId === id) setConfigAgentId("");
+    setTokensByAgent((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (configAgentId === id) {
+      setConfigAgentId("");
+      setTokenInput("");
+    }
     await load();
   };
 
@@ -130,6 +183,9 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
         project_slug: project?.slug || null,
       }),
     });
+    if (configAgentId) {
+      setTokensByAgent((prev) => ({ ...prev, [configAgentId]: res.token }));
+    }
     setFreshToken(res.token);
     setTokenInput(res.token);
     setTokenName("");
@@ -141,7 +197,145 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
     await load();
   };
 
+  const resolveActiveToken = (overrideToken?: string): string => {
+    const fallback = configAgentId ? tokensByAgent[configAgentId] || "" : freshToken || "";
+    const raw = overrideToken ?? (tokenInput.trim() || fallback);
+    const clean = raw.trim();
+    if (!clean || clean.includes("<YOUR_AGENTHUB_PAT_TOKEN>")) return "";
+    return clean;
+  };
+
+  const handleInstallLocal = async (overrideToken?: string) => {
+    setInstallFeedback(null);
+    const tok = resolveActiveToken(overrideToken);
+    if (!tok) {
+      setInstallFeedback({ ok: false, text: t.agents.tokenRequired });
+      return;
+    }
+    const cleanHost = selectedHostUrl.trim().replace(/\/+$/, "");
+    try {
+      const writtenPath = await tauriInvoke<string>("install_mcp_config", {
+        clientKind: activeClient,
+        mcpUrl: `${cleanHost}/mcp`,
+        token: tok,
+      });
+      setInstallFeedback({
+        ok: true,
+        text: `${t.agents.installedOk}: ${writtenPath}. ${t.agents.reloadChatHint}`,
+      });
+    } catch (err) {
+      setInstallFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to write local MCP config",
+      });
+    }
+  };
+
+  const handleRotateAndInstall = async () => {
+    if (!configAgentId) return;
+    setRotating(true);
+    setInstallFeedback(null);
+    setMcpTestResult(null);
+    try {
+      const res = await apiRequest<{ token: string }>(`/api/agents/${configAgentId}/rotate-token`, {
+        method: "POST",
+        body: JSON.stringify({ revoke_previous: true }),
+      });
+      setTokensByAgent((prev) => ({ ...prev, [configAgentId]: res.token }));
+      setFreshToken(res.token);
+      setTokenInput(res.token);
+      await load();
+      if (isTauri()) {
+        await handleInstallLocal(res.token);
+      }
+    } catch (err) {
+      setInstallFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to rotate token",
+      });
+    } finally {
+      setRotating(false);
+    }
+  };
+
+  const handleTestMcp = async () => {
+    setMcpTestResult(null);
+    const tok = resolveActiveToken();
+    if (!tok) {
+      setMcpTestResult({ ok: false, text: t.agents.tokenRequired });
+      return;
+    }
+    setTestingMcp(true);
+    const t0 = performance.now();
+    const mcpEndpoint = `${selectedHostUrl.trim().replace(/\/+$/, "")}/mcp`;
+    try {
+      const baseHeaders: Record<string, string> = {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${tok}`,
+      };
+      const initResp = await fetch(mcpEndpoint, {
+        method: "POST",
+        headers: baseHeaders,
+        signal: AbortSignal.timeout(6000),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: "AgentHub-UI-Probe", version: APP_VERSION },
+          },
+        }),
+      });
+      if (!initResp.ok) {
+        const bodyText = await initResp.text();
+        throw new Error(`HTTP ${initResp.status}: ${bodyText.slice(0, 140)}`);
+      }
+      const sessionId = initResp.headers.get("mcp-session-id");
+      const listResp = await fetch(mcpEndpoint, {
+        method: "POST",
+        headers: {
+          ...baseHeaders,
+          ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+        },
+        signal: AbortSignal.timeout(6000),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/list",
+          params: {},
+        }),
+      });
+      if (!listResp.ok) {
+        const bodyText = await listResp.text();
+        throw new Error(`HTTP ${listResp.status}: ${bodyText.slice(0, 140)}`);
+      }
+      const parsed = await parseMcpHttpResponse(listResp);
+      const resultObj = parsed.result as { tools?: unknown[] } | undefined;
+      const toolCount = Array.isArray(resultObj?.tools) ? resultObj.tools.length : 0;
+      const elapsed = Math.round(performance.now() - t0);
+      setMcpTestResult({
+        ok: true,
+        text: `${t.agents.mcpTestOk} · ${toolCount} tools · ${elapsed}ms`,
+      });
+    } catch (err) {
+      setMcpTestResult({
+        ok: false,
+        text: `${t.agents.mcpTestFail}: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setTestingMcp(false);
+    }
+  };
+
   const currentCfg = mcpConfigs[activeClient];
+  const isLocalhostUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(selectedHostUrl);
+  const hasRemoteIp = addresses.some((a) => a.kind === "tailscale" || a.kind === "lan");
+  const starterPrompt = project
+    ? `Connect to AgentHub project "${project.slug}" via MCP.\nCall get_agent_brief(project_slug="${project.slug}") first to load the vision, active tasks, and unread messages, then report readiness or start working.`
+    : `Call list_projects() via AgentHub MCP to see available projects, then call get_agent_brief(project_slug="<slug>") to load full context.`;
 
   return (
     <div className="space-y-4">
@@ -207,6 +401,7 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
                 onChange={(e) => setRunnerKind(e.target.value)}
                 className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
               >
+                <option value="antigravity">antigravity</option>
                 <option value="opencode">opencode</option>
                 <option value="claude_code">claude_code</option>
                 <option value="codex">codex</option>
@@ -271,7 +466,7 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
             {agents.map((a) => (
               <div
                 key={a.id}
-                onClick={() => setConfigAgentId(a.id)}
+                onClick={() => handleSelectAgent(a.id)}
                 className={`flex items-center justify-between border p-2.5 cursor-pointer ${
                   configAgentId === a.id
                     ? "border-[#EDEDEF] bg-[#191C22]"
@@ -286,6 +481,7 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
                   <div className="mt-1 font-mono text-[11px] text-[#656B76]">
                     {a.role} · {a.runner_kind}
                     {a.project_slug ? ` · ${a.project_slug}` : ""}
+                    {` · ${formatRelativeTime(a.last_seen_at, lang)}`}
                   </div>
                 </div>
                 <button
@@ -332,6 +528,12 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
           </div>
         </div>
 
+        {isLocalhostUrl && hasRemoteIp && (
+          <div className="border border-[#B8862D] bg-[#0C0D10] px-2.5 py-1.5 text-[11px] text-[#B8862D]">
+            {t.agents.localhostWarning}
+          </div>
+        )}
+
         <div className="flex flex-wrap border-b border-[#262A33]">
           {CLIENT_TABS.map((tab) => (
             <button
@@ -351,27 +553,75 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
 
         {currentCfg ? (
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[11px] text-[#9A9FA8]">{currentCfg.file}</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {isTauri() && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={rotating}
+                      onClick={() => void handleRotateAndInstall()}
+                      className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-2.5 py-1 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className="h-3 w-3" strokeWidth={1.75} />
+                      {t.agents.rotateAndInstall}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleInstallLocal()}
+                      className="border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] hover:border-[#3A404D] cursor-pointer"
+                    >
+                      {t.agents.installLocal}
+                    </button>
+                  </>
+                )}
+                {!isTauri() && (
                   <button
                     type="button"
-                    onClick={() =>
-                      void tauriInvoke("install_mcp_config", {
-                        clientKind: activeClient,
-                        mcpUrl: `${selectedHostUrl}/mcp`,
-                        token: tokenInput.trim() || freshToken || "",
-                      })
-                    }
-                    className="border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] cursor-pointer"
+                    disabled={rotating}
+                    onClick={() => void handleRotateAndInstall()}
+                    className="inline-flex items-center gap-1.5 border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] hover:border-[#3A404D] disabled:opacity-50 cursor-pointer"
                   >
-                    {t.agents.installLocal}
+                    <RefreshCw className="h-3 w-3" strokeWidth={1.5} />
+                    {t.agents.rotateToken}
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={testingMcp}
+                  onClick={() => void handleTestMcp()}
+                  className="inline-flex items-center gap-1.5 border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] hover:border-[#3A404D] disabled:opacity-50 cursor-pointer"
+                >
+                  <Activity className="h-3 w-3" strokeWidth={1.5} />
+                  {testingMcp ? t.agents.testingMcp : t.agents.testMcp}
+                </button>
+                <CopyButton text={starterPrompt} label={t.agents.copyStarterPrompt} />
                 <CopyButton text={currentCfg.content} />
               </div>
             </div>
+            {installFeedback && (
+              <div
+                className={`border px-2.5 py-1.5 font-mono text-[11px] ${
+                  installFeedback.ok
+                    ? "border-[#3D9970] bg-[#0C0D10] text-[#3D9970]"
+                    : "border-[#B84A4A] bg-[#0C0D10] text-[#B84A4A]"
+                }`}
+              >
+                {installFeedback.text}
+              </div>
+            )}
+            {mcpTestResult && (
+              <div
+                className={`border px-2.5 py-1.5 font-mono text-[11px] ${
+                  mcpTestResult.ok
+                    ? "border-[#3D9970] bg-[#0C0D10] text-[#3D9970]"
+                    : "border-[#B84A4A] bg-[#0C0D10] text-[#B84A4A]"
+                }`}
+              >
+                {mcpTestResult.text}
+              </div>
+            )}
             <pre className="overflow-x-auto border border-[#262A33] bg-[#0C0D10] p-3 font-mono text-xs text-[#EDEDEF]">
               {currentCfg.content}
             </pre>

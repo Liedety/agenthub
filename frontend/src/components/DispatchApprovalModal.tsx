@@ -1,15 +1,17 @@
 import { useEffect, useState } from "react";
-import { Play, Square, Terminal, X } from "lucide-react";
+import { Copy, Play, Square, Terminal, X } from "lucide-react";
 import { apiRequest, getHubUrl } from "../api/client";
 import type { PendingDispatch } from "../api/types";
 import { useI18n } from "../i18n";
-import { copyText, isTauri, tauriInvoke } from "../lib/platform";
+import { copyText, isTauri, tauriInvoke, tauriListen } from "../lib/platform";
 
 interface Props {
   dispatch: PendingDispatch;
   onClose: () => void;
   onResolved: (runId: string) => void;
 }
+
+const CLI_RUNNER_KINDS = new Set(["opencode", "claude_code", "codex", "gemini_cli"]);
 
 export function DispatchApprovalModal({ dispatch, onClose, onResolved }: Props) {
   const { t } = useI18n();
@@ -23,35 +25,104 @@ export function DispatchApprovalModal({ dispatch, onClose, onResolved }: Props) 
 
   useEffect(() => {
     setPrompt(dispatch.instructions_md);
+    setLogs([]);
+    setRunningId(null);
+    setError("");
   }, [dispatch]);
+
+  useEffect(() => {
+    if (!tauriMode) return;
+    let unlog: (() => void) | undefined;
+    let unexit: (() => void) | undefined;
+    let cancelled = false;
+
+    void tauriListen<{ run_id: string; stream: string; line: string }>(
+      "runner-log",
+      (payload) => {
+        if (!payload || payload.run_id !== dispatch.run_id) return;
+        const prefix = payload.stream === "stderr" ? "[err] " : "";
+        setLogs((prev) => [...prev.slice(-299), `${prefix}${payload.line}`]);
+      }
+    ).then((fn) => {
+      if (cancelled) fn();
+      else unlog = fn;
+    });
+
+    void tauriListen<{ run_id: string; exit_code: number | null }>(
+      "runner-exit",
+      (payload) => {
+        if (!payload || payload.run_id !== dispatch.run_id) return;
+        setRunningId(null);
+        setLogs((prev) => [
+          ...prev.slice(-299),
+          `[runner] ${t.dispatchModal.runnerExited}: ${payload.exit_code ?? "?"}`,
+        ]);
+      }
+    ).then((fn) => {
+      if (cancelled) fn();
+      else unexit = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      unlog?.();
+      unexit?.();
+    };
+  }, [tauriMode, dispatch.run_id, t.dispatchModal.runnerExited]);
+
+  let savedCliOverride = "";
+  let savedRepoPath = "";
+  let savedUseWorktree = true;
+  if (tauriMode) {
+    try {
+      const raw = localStorage.getItem(`agenthub_runner_${dispatch.project_slug}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        savedCliOverride = String(parsed.cliOverride || "").trim();
+        savedRepoPath = String(parsed.repoPath || "");
+        savedUseWorktree = parsed.useWorktree !== false;
+      }
+    } catch {
+      // Ignore malformed config
+    }
+  }
+
+  const canAutoRunCli =
+    tauriMode && (CLI_RUNNER_KINDS.has(dispatch.runner_kind) || Boolean(savedCliOverride));
 
   const gitCmd = dispatch.git_branch
     ? `git checkout -b ${dispatch.git_branch} ${dispatch.git_base_branch || "main"}`
     : "";
 
-  const handleApprove = async () => {
+  const handleApproveCopy = async () => {
     setBusy(true);
     setError("");
     try {
-      const mode = tauriMode ? "approved" : "manual";
       await apiRequest(`/api/projects/${dispatch.project_slug}/runs/${dispatch.run_id}/approve`, {
         method: "POST",
-        body: JSON.stringify({ mode, edited_instructions_md: prompt }),
+        body: JSON.stringify({ mode: "manual", edited_instructions_md: prompt }),
+      });
+      const bundle = gitCmd ? `${gitCmd}\n\n${prompt}` : prompt;
+      await copyText(bundle);
+      onResolved(dispatch.run_id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to approve dispatch");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveRunCli = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(`/api/projects/${dispatch.project_slug}/runs/${dispatch.run_id}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ mode: "approved", edited_instructions_md: prompt }),
       });
 
-      if (!tauriMode) {
-        const bundle = gitCmd ? `${gitCmd}\n\n${prompt}` : prompt;
-        await copyText(bundle);
-        onResolved(dispatch.run_id);
-        return;
-      }
-
-      // Desktop Tauri runner path
-      const runnerCfgRaw = localStorage.getItem(`agenthub_runner_${dispatch.project_slug}`);
-      const runnerCfg = runnerCfgRaw ? JSON.parse(runnerCfgRaw) : {};
-      let workDir: string = runnerCfg.repoPath || "";
-
-      if (workDir && runnerCfg.useWorktree !== false && dispatch.git_branch) {
+      let workDir: string = savedRepoPath;
+      if (workDir && savedUseWorktree && dispatch.git_branch) {
         setLogs((prev) => [...prev, `[git] preparing worktree for ${dispatch.git_branch}...`]);
         workDir = await tauriInvoke<string>("prepare_task_worktree", {
           repoPath: workDir,
@@ -65,7 +136,7 @@ export function DispatchApprovalModal({ dispatch, onClose, onResolved }: Props) 
       const started = await tauriInvoke<string>("launch_local_agent", {
         runId: dispatch.run_id,
         runnerKind: dispatch.runner_kind,
-        binaryOverride: runnerCfg.cliOverride || null,
+        binaryOverride: savedCliOverride || null,
         workDir: workDir || ".",
         prompt,
         hubUrl: getHubUrl(),
@@ -170,6 +241,12 @@ export function DispatchApprovalModal({ dispatch, onClose, onResolved }: Props) 
             />
           </div>
 
+          {!canAutoRunCli && tauriMode && (
+            <div className="border border-[#262A33] bg-[#0C0D10] px-3 py-2 text-xs text-[#9A9FA8]">
+              {t.dispatchModal.guiClientNote}
+            </div>
+          )}
+
           {logs.length > 0 && (
             <div>
               <div className="mb-1 text-xs text-[#9A9FA8]">{t.dispatchModal.runnerLogs}</div>
@@ -196,7 +273,7 @@ export function DispatchApprovalModal({ dispatch, onClose, onResolved }: Props) 
             {t.dispatchModal.reject}
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {runningId && (
               <button
                 type="button"
@@ -207,15 +284,38 @@ export function DispatchApprovalModal({ dispatch, onClose, onResolved }: Props) 
                 {t.dispatchModal.stopRunner}
               </button>
             )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleApprove}
-              className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-3.5 py-1.5 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] disabled:opacity-50 cursor-pointer"
-            >
-              <Play className="h-3.5 w-3.5" strokeWidth={1.75} />
-              {tauriMode ? t.dispatchModal.approveAndRun : t.dispatchModal.approveAndCopy}
-            </button>
+            {canAutoRunCli ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleApproveCopy}
+                  className="inline-flex items-center gap-1.5 border border-[#262A33] bg-[#191C22] px-3 py-1.5 text-xs text-[#EDEDEF] hover:border-[#3A404D] disabled:opacity-50 cursor-pointer"
+                >
+                  <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  {t.dispatchModal.approveAndCopy}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleApproveRunCli}
+                  className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-3.5 py-1.5 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] disabled:opacity-50 cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  {t.dispatchModal.approveAndRun}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleApproveCopy}
+                className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-3.5 py-1.5 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] disabled:opacity-50 cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
+                {t.dispatchModal.approveAndCopy}
+              </button>
+            )}
           </div>
         </div>
       </div>

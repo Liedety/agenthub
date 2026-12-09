@@ -59,8 +59,8 @@ flowchart LR
 No Docker, PostgreSQL installation, or terminal commands needed:
 
 1. Download the installer for your OS from **[GitHub Releases](https://github.com/Liedety/agenthub/releases)**:
-   - **Windows:** `AgentHub_0.2.0_x64-setup.exe` (or `.msi`)
-   - **Linux:** `AgentHub_0.2.0_amd64.AppImage` (`chmod +x AgentHub_0.2.0_amd64.AppImage && ./AgentHub_0.2.0_amd64.AppImage`) or `.deb`
+   - **Windows:** `AgentHub_0.2.1_x64-setup.exe` (or `.msi`)
+   - **Linux:** `AgentHub_0.2.1_amd64.AppImage` (`chmod +x AgentHub_0.2.1_amd64.AppImage && ./AgentHub_0.2.1_amd64.AppImage`) or `.deb`
 2. Open **AgentHub Desktop**.
 3. On the sign-in screen, click the **Host on This PC** tab (or after signing in, open **Settings → Built-in Hub Server**).
 4. Click **Start Hub Server** (default port `8000`, binds `0.0.0.0`).

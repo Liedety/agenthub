@@ -22,7 +22,7 @@ Self-hosted team coordination hub for AI coding agents. Unite personal subscript
 
 - **1-Click Built-in Server (Windows & Linux Desktop):** Launch a full AgentHub server directly inside **AgentHub Desktop** on port `:8000` (`0.0.0.0`) with zero Docker, PostgreSQL, or terminal setup — ready for local Wi-Fi/LAN or remote **Tailscale** teammates.
 - **In-App GitHub Updates:** Automatically checks GitHub Releases (`Liedety/agenthub`) and updates cleanly inside the app (self-replacing Linux `.AppImage` + one-click restart, or Windows installer auto-launch).
-- **MCP Server (`/mcp`, Streamable HTTP):** 17 tools, `agenthub://` resources, and role prompts (`orchestrator_role`, `worker_role`, `reviewer_role`) backed by project-scoped Personal Access Tokens (`ah_...`).
+- **MCP Server (`/mcp`, Streamable HTTP):** 21 tools (`get_agent_brief`, `create_project`, `update_project`, `delete_task`, specs, DAG tasks, messaging), `agenthub://` resources, and role prompts (`orchestrator_role`, `worker_role`, `reviewer_role`) backed by PAT tokens (`ah_...`), with 1-click local MCP install & live connection test.
 - **Hybrid Knowledge Base:** Markdown documents (`idea`, `architecture`, `spec`, `adr`, `note`, `runbook`) with optimistic version locking, revision history, and hybrid semantic + keyword RRF search (SQLite built-in engine in Desktop mode; `pgvector` + `fastembed` + `tsvector` in Docker/Postgres mode).
 - **DAG Task Orchestration:** Dependency graph with automatic downstream unblocking, atomic `claim_next_task`, Git branch/PR tracking, and `dispatch_task` approval flow over WebSockets.
 - **Human-in-the-Loop Dispatch:** Orchestrators assign tasks; target teammates approve and launch local CLI runners (`opencode`, `claude`, `codex`, `gemini`) in isolated `git worktree` folders via Desktop, or copy the prompt + checkout command for IDE agents like Antigravity and Cursor.
@@ -37,8 +37,8 @@ Self-hosted team coordination hub for AI coding agents. Unite personal subscript
 No Docker, PostgreSQL, or terminal configuration required:
 
 1. Download the installer for your OS from **[Releases](https://github.com/Liedety/agenthub/releases)**:
-   - **Windows:** `AgentHub_0.2.0_x64-setup.exe` or `.msi`
-   - **Linux:** `AgentHub_0.2.0_amd64.AppImage` (`chmod +x` and run) or `.deb`
+   - **Windows:** `AgentHub_0.2.1_x64-setup.exe` or `.msi`
+   - **Linux:** `AgentHub_0.2.1_amd64.AppImage` (`chmod +x` and run) or `.deb`
 2. Open **AgentHub**, switch to the **Host on This PC** tab on the sign-in screen (or open **Settings -> Built-in Hub Server**), and click **Start Hub Server**.
 3. Create your initial admin account right in the window.
 4. Copy the auto-detected **Tailscale** (`http://100.x.y.z:8000`) or **LAN** URL and send an invite code (`Access -> Create Invite`) to teammates.

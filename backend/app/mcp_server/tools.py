@@ -8,6 +8,7 @@ from app.auth.deps import require_project_member, require_scope
 from app.db.models import Agent, Message, ProjectMember, User
 from app.db.session import get_session_factory
 from app.mcp_server.server import get_mcp_principal, mcp
+from app.services.errors import ForbiddenError
 from app.services.events import event_hub
 from app.services.knowledge import (
     get_document_by_path,
@@ -16,15 +17,18 @@ from app.services.knowledge import (
     upsert_document as svc_upsert_document,
 )
 from app.services.projects import (
+    create_project as svc_create_project,
     get_project_overview as svc_get_project_overview,
     list_project_messages,
     list_projects_for_principal,
     post_project_message,
+    update_project as svc_update_project,
 )
 from app.services.tasks import (
     claim_next_task as svc_claim_next_task,
     complete_task_run as svc_complete_task_run,
     create_task as svc_create_task,
+    delete_task as svc_delete_task,
     dispatch_task as svc_dispatch_task,
     get_task_context as svc_get_task_context,
     list_tasks as svc_list_tasks,
@@ -38,6 +42,111 @@ async def list_projects() -> list[dict]:
     require_scope(principal, "read")
     async with get_session_factory()() as session:
         return await list_projects_for_principal(session, principal)
+
+
+@mcp.tool(description="Create a new project in AgentHub (requires a global non-project-scoped agent token).")
+async def create_project(
+    name: str,
+    slug: str | None = None,
+    vision_md: str = "",
+    git_remote_url: str = "",
+    default_branch: str = "main",
+) -> dict:
+    principal = get_mcp_principal()
+    require_scope(principal, "write")
+    if principal.token_project_id is not None:
+        raise ForbiddenError("Project-scoped token cannot create new projects; use a global agent token")
+    async with get_session_factory()() as session:
+        return await svc_create_project(
+            session,
+            principal,
+            name=name,
+            slug=slug,
+            vision_md=vision_md,
+            git_remote_url=git_remote_url,
+            default_branch=default_branch,
+        )
+
+
+@mcp.tool(description="Update project vision (member+) or name/git_remote_url/default_branch (admin).")
+async def update_project(
+    project_slug: str,
+    name: str | None = None,
+    vision_md: str | None = None,
+    git_remote_url: str | None = None,
+    default_branch: str | None = None,
+) -> dict:
+    principal = get_mcp_principal()
+    require_scope(principal, "write")
+    async with get_session_factory()() as session:
+        return await svc_update_project(
+            session,
+            principal,
+            project_slug,
+            name=name,
+            vision_md=vision_md,
+            git_remote_url=git_remote_url,
+            default_branch=default_branch,
+        )
+
+
+@mcp.tool(
+    description=(
+        "Single-call fast startup brief: returns project vision & git repo, task counts, "
+        "my_tasks assigned to this agent, active_tasks, document index, online agents, and unread inbox messages."
+    )
+)
+async def get_agent_brief(
+    project_slug: str,
+    task_limit: int = 25,
+    message_limit: int = 15,
+) -> dict:
+    principal = get_mcp_principal()
+    require_scope(principal, "read")
+    cap = max(1, min(task_limit, 100))
+    msg_cap = max(1, min(message_limit, 100))
+    async with get_session_factory()() as session:
+        project, member = await require_project_member(session, principal, project_slug, "viewer")
+        overview = await svc_get_project_overview(session, project)
+        all_tasks = await svc_list_tasks(session, project.id)
+        unread = await list_project_messages(
+            session,
+            project.id,
+            for_agent_id=principal.agent_id,
+            unread_only=True,
+            limit=msg_cap,
+        )
+
+    compact_active = [
+        {
+            "id": t["id"],
+            "title": t["title"],
+            "status": t["status"],
+            "priority": t["priority"],
+            "is_unblocked": t["is_unblocked"],
+            "assigned_agent_slug": t["assigned_agent_slug"],
+            "git_branch": t["git_branch"],
+            "depends_on": t["depends_on"],
+        }
+        for t in all_tasks
+        if t["status"] not in {"done", "cancelled"}
+    ][:cap]
+
+    my_tasks = (
+        [t for t in compact_active if t["assigned_agent_slug"] == principal.agent_slug]
+        if principal.agent_slug
+        else []
+    )
+
+    return {
+        "project": {**overview["project"], "my_role": member.role},
+        "task_counts": overview["task_counts"],
+        "my_tasks": my_tasks,
+        "active_tasks": compact_active,
+        "documents": overview["documents"],
+        "agents": overview["agents"],
+        "unread_messages": unread,
+    }
 
 
 @mcp.tool(description="Get project overview: vision, git remote, document index, task counts, and agents.")
@@ -293,6 +402,15 @@ async def update_task(
             pr_url=pr_url,
             commit_sha=commit_sha,
         )
+
+
+@mcp.tool(description="Delete a task from the project and unblock any tasks whose remaining dependencies are done.")
+async def delete_task(project_slug: str, task_id: int) -> dict:
+    principal = get_mcp_principal()
+    require_scope(principal, "write")
+    async with get_session_factory()() as session:
+        project, _ = await require_project_member(session, principal, project_slug, "member")
+        return await svc_delete_task(session, project, task_id)
 
 
 @mcp.tool(description="Atomically claim the highest-priority unblocked ready task for this agent.")

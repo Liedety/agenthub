@@ -18,6 +18,7 @@ from app.services.projects import (
     create_project_invite,
     get_project_overview,
     list_projects_for_principal,
+    update_project as svc_update_project,
     validate_invite_for_use,
 )
 
@@ -101,36 +102,15 @@ async def update_project(
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     require_scope(principal, "write")
-    admin_fields_touched = any(
-        x is not None for x in (body.name, body.git_remote_url, body.default_branch)
+    return await svc_update_project(
+        session,
+        principal,
+        slug,
+        name=body.name,
+        vision_md=body.vision_md,
+        git_remote_url=body.git_remote_url,
+        default_branch=body.default_branch,
     )
-    min_role = "admin" if admin_fields_touched else "member"
-    project, member = await require_project_member(session, principal, slug, min_role)
-
-    if body.name is not None:
-        project.name = body.name.strip()[:160]
-    if body.vision_md is not None:
-        project.vision_md = body.vision_md
-    if body.git_remote_url is not None:
-        project.git_remote_url = body.git_remote_url.strip()[:500]
-    if body.default_branch is not None:
-        project.default_branch = body.default_branch.strip()[:120] or "main"
-
-    project.updated_at = datetime.now(timezone.utc)
-    await session.commit()
-    await session.refresh(project)
-    payload = {
-        "id": str(project.id),
-        "slug": project.slug,
-        "name": project.name,
-        "vision_md": project.vision_md,
-        "git_remote_url": project.git_remote_url,
-        "default_branch": project.default_branch,
-        "my_role": member.role,
-        "updated_at": project.updated_at.isoformat(),
-    }
-    await event_hub.broadcast_project(project.id, "project.updated", payload)
-    return payload
 
 
 @router.get("/projects/{slug}/members")

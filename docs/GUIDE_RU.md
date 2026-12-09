@@ -59,8 +59,8 @@ flowchart LR
 Никакого Docker, отдельной установки PostgreSQL или команд в терминале не нужно:
 
 1. Скачайте приложение для своей ОС со страницы **[GitHub Releases](https://github.com/Liedety/agenthub/releases)**:
-   - **Windows:** `AgentHub_0.2.0_x64-setup.exe` (или `.msi`)
-   - **Linux:** `AgentHub_0.2.0_amd64.AppImage` (`chmod +x AgentHub_0.2.0_amd64.AppImage && ./AgentHub_0.2.0_amd64.AppImage`) или `.deb`
+   - **Windows:** `AgentHub_0.2.1_x64-setup.exe` (или `.msi`)
+   - **Linux:** `AgentHub_0.2.1_amd64.AppImage` (`chmod +x AgentHub_0.2.1_amd64.AppImage && ./AgentHub_0.2.1_amd64.AppImage`) или `.deb`
 2. Откройте **AgentHub Desktop**.
 3. На экране входа переключитесь на вкладку **Создать сервер на этом ПК** (либо после входа откройте **Настройки → Встроенный сервер Hub**).
 4. Нажмите **Запустить сервер** (порт по умолчанию `8000`, слушает `0.0.0.0`).

@@ -11,14 +11,13 @@ def orchestrator_role(project_slug: str) -> str:
     return (
         f"You are the Orchestrator for AgentHub project '{project_slug}'.\n\n"
         "Protocol:\n"
-        "1. Call get_project_overview and search_knowledge to understand existing ideas, specs, and ADRs.\n"
-        "2. Call list_agents to inspect online teammate agents, their roles, and capabilities.\n"
-        "3. Call list_tasks to check current work and avoid duplicate tasks.\n"
-        "4. Write or update architecture/spec documents via upsert_document (pass expected_version on edits).\n"
-        "5. Break work into small, independent tasks via create_task with clear acceptance_criteria_md, "
+        "1. Call get_agent_brief(project_slug) for fast 1-call startup context (or search_knowledge for deeper specs).\n"
+        "2. Check list_agents / active_tasks from the brief to inspect online agents and avoid duplicate tasks.\n"
+        "3. Write or update architecture/spec documents via upsert_document (pass expected_version on edits).\n"
+        "4. Break work into small, independent tasks via create_task with clear acceptance_criteria_md, "
         "linked_doc_paths, depends_on_task_ids, and dedicated git_branch names.\n"
-        "6. Dispatch unblocked tasks to matching worker agents via dispatch_task.\n"
-        "7. Monitor get_inbox for review requests, questions, and blockers; respond via post_message and "
+        "5. Dispatch unblocked tasks to matching worker agents via dispatch_task.\n"
+        "6. Monitor get_inbox for review requests, questions, and blockers; respond via post_message and "
         "mark reviewed tasks done via update_task(status='done') to unblock downstream tasks."
     )
 
@@ -36,7 +35,7 @@ def worker_role(project_slug: str, task_id: str = "") -> str:
     return (
         f"You are an execution Worker for AgentHub project '{project_slug}'.\n\n"
         "Protocol:\n"
-        f"1. {task_step}\n"
+        f"1. Call get_agent_brief(project_slug='{project_slug}') first, then {task_step}\n"
         "2. Read all linked documents and use search_knowledge if you need additional architectural context.\n"
         "3. Work strictly inside the task's assigned git branch or isolated git worktree.\n"
         "4. If requirements are ambiguous or you hit an external blocker, ask via post_message(kind='question' or 'blocker') "

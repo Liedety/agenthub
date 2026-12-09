@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "Release tag to attach installers to"
         required: false
-        default: "v0.2.0"
+        default: "v0.2.1"
   push:
     tags:
       - "v*"
@@ -120,8 +120,13 @@ jobs:
           cat <<EOF > release_notes.txt
           AgentHub $RELEASE_TAG
 
-          Built-in 1-click Hub Server inside Desktop App (Windows & Linux), Tailscale + LAN IP detection, and in-app GitHub Releases updater.
+          What's new in $RELEASE_TAG:
+          - 1-click MCP token rotation & local config install, live /mcp connection probe, starter prompt copy, and native antigravity runner support.
+          - 21 MCP tools including get_agent_brief (single-call agent startup), create_project, update_project, and delete_task.
+          - System tray background host mode on Windows & Linux (keep built-in Hub Server alive when closing the window).
+          - Inline Git URL editing, 1-click Git clone to local folder, native folder picker, full task editing/status control/delete, smart invite link paste, live CLI runner logs, GUI dispatch copy, and WebSocket editor state preservation.
 
+          Installers:
           - Windows: *.exe (NSIS) / *.msi
           - Linux: *.AppImage (portable + in-app self-update) / *.deb
           EOF

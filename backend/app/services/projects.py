@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import Principal
+from app.auth.deps import Principal, require_project_member
 from app.auth.security import generate_invite_code, normalize_invite_code, sha256_hex
 from app.db.models import (
     Agent,
@@ -101,7 +101,7 @@ async def create_project(
     await session.commit()
     await session.refresh(project)
     await event_hub.subscribe_user_to_project(principal.user_id, project.id)
-    return {
+    out = {
         "id": str(project.id),
         "slug": project.slug,
         "name": project.name,
@@ -112,6 +112,54 @@ async def create_project(
         "created_at": project.created_at.isoformat(),
         "updated_at": project.updated_at.isoformat(),
     }
+    await event_hub.send_to_user(principal.user_id, "project.created", out)
+    return out
+
+
+async def update_project(
+    session: AsyncSession,
+    principal: Principal,
+    project_slug: str,
+    *,
+    name: str | None = None,
+    vision_md: str | None = None,
+    git_remote_url: str | None = None,
+    default_branch: str | None = None,
+) -> dict:
+    admin_fields_touched = any(
+        x is not None for x in (name, git_remote_url, default_branch)
+    )
+    min_role = "admin" if admin_fields_touched else "member"
+    project, member = await require_project_member(session, principal, project_slug, min_role)
+
+    if name is not None:
+        clean_name = name.strip()[:160]
+        if not clean_name:
+            raise ValidationError("Project name cannot be empty")
+        project.name = clean_name
+    if vision_md is not None:
+        project.vision_md = vision_md
+    if git_remote_url is not None:
+        project.git_remote_url = git_remote_url.strip()[:500]
+    if default_branch is not None:
+        project.default_branch = default_branch.strip()[:120] or "main"
+
+    project.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(project)
+    payload = {
+        "id": str(project.id),
+        "slug": project.slug,
+        "name": project.name,
+        "vision_md": project.vision_md,
+        "git_remote_url": project.git_remote_url,
+        "default_branch": project.default_branch,
+        "my_role": member.role,
+        "created_at": project.created_at.isoformat(),
+        "updated_at": project.updated_at.isoformat(),
+    }
+    await event_hub.broadcast_project(project.id, "project.updated", payload)
+    return payload
 
 
 async def get_project_overview(session: AsyncSession, project: Project) -> dict:

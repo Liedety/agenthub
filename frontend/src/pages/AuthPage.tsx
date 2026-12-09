@@ -19,6 +19,33 @@ interface Props {
   onAuthenticated: (user: User, joinedProjectSlug?: string) => void;
 }
 
+function parseInvitePaste(raw: string): { hubUrl?: string; inviteCode?: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const joinUrlMatch = trimmed.match(/(https?:\/\/[^\s/]+)\/join\/(AH-[A-Za-z0-9-]+)/i);
+  if (joinUrlMatch) {
+    return {
+      hubUrl: joinUrlMatch[1].replace(/\/+$/, ""),
+      inviteCode: joinUrlMatch[2].toUpperCase(),
+    };
+  }
+
+  const serverLine = trimmed.match(/Server\s+URL:\s*(https?:\/\/[^\s]+)/i);
+  const codeMatch = trimmed.match(/\b(AH-[A-Za-z0-9]{4,}-[A-Za-z0-9]{4,})\b/i);
+  if (serverLine || (trimmed.includes("\n") && codeMatch)) {
+    return {
+      hubUrl: serverLine ? serverLine[1].replace(/\/+$/, "") : undefined,
+      inviteCode: codeMatch ? codeMatch[1].toUpperCase() : undefined,
+    };
+  }
+
+  if (/^AH-[A-Za-z0-9]{4,}-[A-Za-z0-9]{4,}$/i.test(trimmed)) {
+    return { inviteCode: trimmed.toUpperCase() };
+  }
+  return null;
+}
+
 export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
   const { t, lang, setLang } = useI18n();
   const tauriMode = isTauri();
@@ -37,8 +64,26 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [parsedNotice, setParsedNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
+  const applySmartPaste = (raw: string): boolean => {
+    const parsed = parseInvitePaste(raw);
+    if (!parsed) return false;
+    if (parsed.hubUrl) {
+      setServerUrl(parsed.hubUrl);
+      setHubUrl(parsed.hubUrl);
+    }
+    if (parsed.inviteCode) {
+      setMode("invite");
+      setInviteCode(parsed.inviteCode);
+    }
+    setError("");
+    setParsedNotice(t.auth.inviteParsed);
+    window.setTimeout(() => setParsedNotice(""), 3000);
+    return true;
+  };
 
   const checkSetup = async (overrideUrl?: string) => {
     try {
@@ -258,7 +303,18 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
               <input
                 type="text"
                 value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData("text");
+                  if (applySmartPaste(pasted)) {
+                    e.preventDefault();
+                  }
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!applySmartPaste(val)) {
+                    setServerUrl(val);
+                  }
+                }}
                 className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF] focus:border-[#3A404D] focus:outline-none"
               />
               <button
@@ -269,6 +325,14 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
                 {t.auth.checkBtn}
               </button>
             </div>
+            {mode !== "setup" && (
+              <div className="mt-1 text-[11px] text-[#656B76]">{t.auth.pasteInviteHint}</div>
+            )}
+            {parsedNotice && (
+              <div className="mt-1.5 border border-[#3D9970] bg-[#0C0D10] px-2.5 py-1 text-[11px] text-[#3D9970]">
+                {parsedNotice}
+              </div>
+            )}
           </div>
 
           {mode === "invite" && (
@@ -278,7 +342,18 @@ export function AuthPage({ initialInviteCode = "", onAuthenticated }: Props) {
                 type="text"
                 required
                 value={inviteCode}
-                onChange={(e) => setInviteCode(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData("text");
+                  if (applySmartPaste(pasted)) {
+                    e.preventDefault();
+                  }
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!applySmartPaste(val)) {
+                    setInviteCode(val);
+                  }
+                }}
                 placeholder="AH-XXXX-XXXX"
                 className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs uppercase text-[#EDEDEF] focus:border-[#3A404D] focus:outline-none"
               />

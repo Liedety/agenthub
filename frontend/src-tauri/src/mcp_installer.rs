@@ -43,14 +43,58 @@ fn upsert_json_server(path: &Path, root_key: &str, entry: Value) -> Result<Strin
     Ok(path.display().to_string())
 }
 
+fn upsert_codex_toml(existing: &str, mcp_url: &str) -> String {
+    let block = format!(
+        "[mcp_servers.agenthub]\nurl = \"{mcp_url}\"\nbearer_token_env_var = \"AGENTHUB_TOKEN\""
+    );
+    let lines: Vec<&str> = existing.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    let mut replaced = false;
+    while i < lines.len() {
+        if lines[i].trim() == "[mcp_servers.agenthub]" {
+            if !replaced {
+                out.push(block.clone());
+                replaced = true;
+            }
+            i += 1;
+            while i < lines.len() {
+                let next_trimmed = lines[i].trim();
+                if next_trimmed.starts_with('[') && next_trimmed.ends_with(']') {
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        out.push(lines[i].to_string());
+        i += 1;
+    }
+    if !replaced {
+        if !out.is_empty() && !out.last().is_some_and(|l| l.is_empty()) {
+            out.push(String::new());
+        }
+        out.push(block);
+    }
+    let mut joined = out.join("\n");
+    if !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 #[tauri::command]
 pub fn install_mcp_config(
     client_kind: String,
     mcp_url: String,
     token: String,
 ) -> Result<String, String> {
+    let clean_token = token.trim();
+    if clean_token.is_empty() || clean_token.contains("<YOUR_AGENTHUB_PAT_TOKEN>") {
+        return Err("PAT token is required. Generate or rotate a token first.".to_string());
+    }
     let home = dirs::home_dir().ok_or("Cannot determine user home directory")?;
-    let auth_header = format!("Bearer {token}");
+    let auth_header = format!("Bearer {clean_token}");
 
     match client_kind.as_str() {
         "antigravity" => {
@@ -116,20 +160,13 @@ pub fn install_mcp_config(
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             backup_if_exists(&p)?;
-            let mut content = if p.exists() {
+            let existing = if p.exists() {
                 std::fs::read_to_string(&p).map_err(|e| e.to_string())?
             } else {
                 String::new()
             };
-            if !content.contains("[mcp_servers.agenthub]") {
-                if !content.is_empty() && !content.ends_with('\n') {
-                    content.push('\n');
-                }
-                content.push_str(&format!(
-                    "\n[mcp_servers.agenthub]\nurl = \"{mcp_url}\"\nbearer_token_env_var = \"AGENTHUB_TOKEN\"\n"
-                ));
-                std::fs::write(&p, content).map_err(|e| e.to_string())?;
-            }
+            let updated = upsert_codex_toml(&existing, &mcp_url);
+            std::fs::write(&p, updated).map_err(|e| e.to_string())?;
             Ok(p.display().to_string())
         }
         other => Err(format!("Unsupported client '{other}'")),

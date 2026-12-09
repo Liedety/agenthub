@@ -33,10 +33,10 @@ export function KnowledgePage({ project, refreshTick }: Props) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
 
-  const loadList = async () => {
+  const loadList = async (autoSelectFirst = false) => {
     const items = await apiRequest<DocSummary[]>(`/api/projects/${project.slug}/documents`);
     setDocs(items);
-    if (!selectedPath && items.length > 0) {
+    if (autoSelectFirst && items.length > 0) {
       void loadDoc(items[0].path);
     }
   };
@@ -58,8 +58,15 @@ export function KnowledgePage({ project, refreshTick }: Props) {
 
   useEffect(() => {
     setSelectedPath(null);
-    void loadList();
-  }, [project.slug, refreshTick]);
+    setHits(null);
+    void loadList(true);
+  }, [project.slug]);
+
+  useEffect(() => {
+    if (refreshTick > 0) {
+      void loadList(false);
+    }
+  }, [refreshTick]);
 
   const startNewDoc = () => {
     setSelectedPath("__new__");
@@ -115,7 +122,7 @@ export function KnowledgePage({ project, refreshTick }: Props) {
     );
     setSelectedPath(null);
     setContentMd("");
-    await loadList();
+    await loadList(true);
   };
 
   const runSearch = async (e: React.FormEvent) => {

@@ -1,6 +1,6 @@
 [package]
 name = "agenthub-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "AgentHub Desktop Client (Built-in Hub Server + Web UI + Local Agent Runner + Git Worktree)"
 authors = ["AgentHub"]
 edition = "2021"
@@ -13,7 +13,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

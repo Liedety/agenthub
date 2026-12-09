@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.2.0";
+export const APP_VERSION = "0.2.1";
 
 export interface NetworkEndpoint {
   ip: string;
@@ -33,6 +33,7 @@ export interface HostServerStatus {
 export interface HostConfig {
   auto_start: boolean;
   port: number;
+  minimize_to_tray: boolean;
 }
 
 export interface AppVersionInfo {
@@ -143,8 +144,46 @@ export function getHostConfig(): Promise<HostConfig> {
   return tauriInvoke("get_host_config");
 }
 
-export function setHostConfig(autoStart: boolean, port: number): Promise<HostConfig> {
-  return tauriInvoke("set_host_config", { autoStart, port });
+export function setHostConfig(
+  autoStart: boolean,
+  port: number,
+  minimizeToTray?: boolean
+): Promise<HostConfig> {
+  return tauriInvoke("set_host_config", {
+    autoStart,
+    port,
+    ...(typeof minimizeToTray === "boolean" ? { minimizeToTray } : {}),
+  });
+}
+
+export function pickFolder(defaultPath?: string): Promise<string | null> {
+  return tauriInvoke("pick_folder", defaultPath ? { defaultPath } : undefined);
+}
+
+export function cloneGitRepo(
+  remoteUrl: string,
+  parentDir: string,
+  folderName: string
+): Promise<string> {
+  return tauriInvoke("clone_git_repo", { remoteUrl, parentDir, folderName });
+}
+
+export function openLocalFolder(path: string): Promise<void> {
+  return tauriInvoke("open_local_folder", { path });
+}
+
+export function formatRelativeTime(iso: string | null | undefined, lang: "en" | "ru"): string {
+  if (!iso) return lang === "ru" ? "ещё не в сети" : "never";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 45) return lang === "ru" ? "только что" : "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return lang === "ru" ? `${min} мин назад` : `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return lang === "ru" ? `${hr} ч назад` : `${hr}h ago`;
+  const days = Math.floor(hr / 24);
+  return lang === "ru" ? `${days} дн назад` : `${days}d ago`;
 }
 
 export function getLocalServerStatus(): Promise<HostServerStatus> {

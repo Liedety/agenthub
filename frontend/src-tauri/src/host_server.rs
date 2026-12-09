@@ -17,10 +17,16 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const MAX_LOG_LINES: usize = 150;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostConfig {
     pub auto_start: bool,
     pub port: u16,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
 }
 
 impl Default for HostConfig {
@@ -28,6 +34,7 @@ impl Default for HostConfig {
         Self {
             auto_start: false,
             port: 8000,
+            minimize_to_tray: true,
         }
     }
 }
@@ -453,17 +460,23 @@ pub fn shutdown_sync(app: &AppHandle) {
     }
 }
 
-#[tauri::command]
-pub async fn get_host_network_info(port: Option<u16>) -> Result<HostNetworkInfo, String> {
-    let p = port.unwrap_or(8000);
-    tokio::task::spawn_blocking(move || detect_network_info_sync(p))
-        .await
-        .map_err(|e| format!("Network detection failed: {e}"))
+pub fn is_running_sync(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<HostServerState>() else {
+        return false;
+    };
+    state
+        .sync_pid
+        .lock()
+        .map(|g| g.is_some())
+        .unwrap_or(false)
 }
 
-#[tauri::command]
-pub fn get_host_config(app: AppHandle) -> HostConfig {
-    let path = config_file_path(&app);
+pub fn should_minimize_to_tray(app: &AppHandle) -> bool {
+    is_running_sync(app) && read_host_config(app).minimize_to_tray
+}
+
+fn read_host_config(app: &AppHandle) -> HostConfig {
+    let path = config_file_path(app);
     if let Ok(raw) = std::fs::read_to_string(&path) {
         if let Ok(cfg) = serde_json::from_str::<HostConfig>(&raw) {
             if cfg.port >= 1024 {
@@ -475,15 +488,34 @@ pub fn get_host_config(app: AppHandle) -> HostConfig {
 }
 
 #[tauri::command]
+pub async fn get_host_network_info(port: Option<u16>) -> Result<HostNetworkInfo, String> {
+    let p = port.unwrap_or(8000);
+    tokio::task::spawn_blocking(move || detect_network_info_sync(p))
+        .await
+        .map_err(|e| format!("Network detection failed: {e}"))
+}
+
+#[tauri::command]
+pub fn get_host_config(app: AppHandle) -> HostConfig {
+    read_host_config(&app)
+}
+
+#[tauri::command]
 pub fn set_host_config(
     app: AppHandle,
     auto_start: bool,
     port: u16,
+    minimize_to_tray: Option<bool>,
 ) -> Result<HostConfig, String> {
     if port < 1024 {
         return Err("Port must be between 1024 and 65535".to_string());
     }
-    let cfg = HostConfig { auto_start, port };
+    let prev = read_host_config(&app);
+    let cfg = HostConfig {
+        auto_start,
+        port,
+        minimize_to_tray: minimize_to_tray.unwrap_or(prev.minimize_to_tray),
+    };
     let path = config_file_path(&app);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;

@@ -15,6 +15,7 @@ from app.services.tasks import (
     claim_next_task,
     complete_task_run,
     create_task,
+    delete_task,
     dispatch_task,
     get_task_context,
     list_tasks,
@@ -209,6 +210,18 @@ async def update_project_task(
         pr_url=body.pr_url,
         commit_sha=body.commit_sha,
     )
+
+
+@router.delete("/projects/{slug}/tasks/{task_id}")
+async def delete_project_task(
+    slug: str,
+    task_id: int,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    require_scope(principal, "write")
+    project, _ = await require_project_member(session, principal, slug, "member")
+    return await delete_task(session, project, task_id)
 
 
 @router.post("/projects/{slug}/tasks/claim")

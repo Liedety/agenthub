@@ -5,8 +5,11 @@ import { HostServerPanel } from "../components/HostServerPanel";
 import { UpdatePanel } from "../components/UpdatePanel";
 import { useI18n } from "../i18n";
 import {
+  cloneGitRepo,
   type HostServerStatus,
   isTauri,
+  openLocalFolder,
+  pickFolder,
   tauriInvoke,
   type UpdateCheckResult,
 } from "../lib/platform";
@@ -35,9 +38,14 @@ export function SettingsPage({
   const [useWorktree, setUseWorktree] = useState(true);
   const [cliOverride, setCliOverride] = useState("");
   const [runnerSaved, setRunnerSaved] = useState(false);
+  const [runnerMsg, setRunnerMsg] = useState("");
+  const [gitMsg, setGitMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cloning, setCloning] = useState(false);
   const tauriMode = isTauri();
 
   useEffect(() => {
+    setGitMsg(null);
+    setRunnerMsg("");
     if (!project) return;
     const raw = localStorage.getItem(`agenthub_runner_${project.slug}`);
     if (raw) {
@@ -69,15 +77,68 @@ export function SettingsPage({
     if (!project) return;
     localStorage.setItem(
       `agenthub_runner_${project.slug}`,
-      JSON.stringify({ repoPath, useWorktree, cliOverride })
+      JSON.stringify({ repoPath: repoPath.trim(), useWorktree, cliOverride: cliOverride.trim() })
     );
     setRunnerSaved(true);
-    window.setTimeout(() => setRunnerSaved(false), 1500);
+    setRunnerMsg(t.settings.runnerSaved);
+    window.setTimeout(() => {
+      setRunnerSaved(false);
+      setRunnerMsg("");
+    }, 2000);
   };
 
   const handleVerifyRepo = async () => {
     if (!tauriMode || !repoPath.trim()) return;
-    await tauriInvoke("check_git_repo", { repoPath: repoPath.trim() });
+    setGitMsg(null);
+    try {
+      const branch = await tauriInvoke<string>("check_git_repo", { repoPath: repoPath.trim() });
+      setGitMsg({ ok: true, text: `${t.settings.gitOkBranch}: ${branch}` });
+    } catch (err) {
+      setGitMsg({ ok: false, text: err instanceof Error ? err.message : "Git check failed" });
+    }
+  };
+
+  const handleBrowseRepo = async () => {
+    if (!tauriMode) return;
+    setGitMsg(null);
+    try {
+      const picked = await pickFolder(repoPath.trim() || undefined);
+      if (picked) {
+        setRepoPath(picked);
+      }
+    } catch (err) {
+      setGitMsg({ ok: false, text: err instanceof Error ? err.message : "Folder picker failed" });
+    }
+  };
+
+  const handleOpenFolder = async () => {
+    if (!tauriMode || !repoPath.trim()) return;
+    try {
+      await openLocalFolder(repoPath.trim());
+    } catch (err) {
+      setGitMsg({ ok: false, text: err instanceof Error ? err.message : "Failed to open folder" });
+    }
+  };
+
+  const handleCloneFromProject = async () => {
+    if (!tauriMode || !project?.git_remote_url) return;
+    setGitMsg(null);
+    setCloning(true);
+    try {
+      const parentDir = await pickFolder(repoPath.trim() || undefined);
+      if (!parentDir) return;
+      const clonedPath = await cloneGitRepo(project.git_remote_url, parentDir, project.slug);
+      setRepoPath(clonedPath);
+      localStorage.setItem(
+        `agenthub_runner_${project.slug}`,
+        JSON.stringify({ repoPath: clonedPath, useWorktree, cliOverride: cliOverride.trim() })
+      );
+      setGitMsg({ ok: true, text: `${t.overview.clonedTo}: ${clonedPath}` });
+    } catch (err) {
+      setGitMsg({ ok: false, text: err instanceof Error ? err.message : "Git clone failed" });
+    } finally {
+      setCloning(false);
+    }
   };
 
   return (
@@ -141,7 +202,7 @@ export function SettingsPage({
             type="submit"
             className="bg-[#EDEDEF] px-3 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
           >
-            {urlSaved ? t.common.copied : t.settings.saveUrl}
+            {urlSaved ? t.common.saved : t.settings.saveUrl}
           </button>
         </div>
       </form>
@@ -164,24 +225,64 @@ export function SettingsPage({
               <label className="mb-1 block text-[11px] text-[#9A9FA8]">
                 {t.settings.repoPath} ({project.slug})
               </label>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
                   value={repoPath}
                   onChange={(e) => setRepoPath(e.target.value)}
                   placeholder="/home/user/projects/my-repo"
-                  className="flex-1 border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                  className="min-w-[200px] flex-1 border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
                 />
                 {tauriMode && (
-                  <button
-                    type="button"
-                    onClick={handleVerifyRepo}
-                    className="border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#EDEDEF] cursor-pointer"
-                  >
-                    Verify Git
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleBrowseRepo()}
+                      className="border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#EDEDEF] hover:border-[#3A404D] cursor-pointer"
+                    >
+                      {t.common.browse}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!repoPath.trim()}
+                      onClick={() => void handleVerifyRepo()}
+                      className="border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#EDEDEF] hover:border-[#3A404D] disabled:opacity-50 cursor-pointer"
+                    >
+                      {t.settings.verifyGit}
+                    </button>
+                    {repoPath.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenFolder()}
+                        className="border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#9A9FA8] hover:text-[#EDEDEF] cursor-pointer"
+                      >
+                        {t.common.openFolder}
+                      </button>
+                    )}
+                    {project.git_remote_url && (
+                      <button
+                        type="button"
+                        disabled={cloning}
+                        onClick={() => void handleCloneFromProject()}
+                        className="border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#EDEDEF] hover:border-[#3A404D] disabled:opacity-50 cursor-pointer"
+                      >
+                        {cloning ? t.overview.cloning : t.settings.cloneFromProject}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
+              {gitMsg && (
+                <div
+                  className={`mt-2 border px-2.5 py-1.5 font-mono text-[11px] ${
+                    gitMsg.ok
+                      ? "border-[#3D9970] bg-[#0C0D10] text-[#3D9970]"
+                      : "border-[#B84A4A] bg-[#0C0D10] text-[#B84A4A]"
+                  }`}
+                >
+                  {gitMsg.text}
+                </div>
+              )}
             </div>
 
             <label className="inline-flex items-center gap-2 text-xs text-[#EDEDEF] cursor-pointer">
@@ -206,12 +307,15 @@ export function SettingsPage({
               />
             </div>
 
-            <button
-              type="submit"
-              className="bg-[#EDEDEF] px-3 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
-            >
-              {runnerSaved ? t.common.save : t.settings.saveRunner}
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                className="bg-[#EDEDEF] px-3 py-1.5 text-xs font-semibold text-[#0C0D10] cursor-pointer"
+              >
+                {runnerSaved ? t.common.saved : t.settings.saveRunner}
+              </button>
+              {runnerMsg && <span className="text-xs text-[#3D9970]">{runnerMsg}</span>}
+            </div>
           </>
         )}
       </form>
