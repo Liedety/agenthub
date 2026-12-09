@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { Activity, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, ChevronDown, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { apiRequest, getHubUrl } from "../api/client";
 import type { AgentItem, NetworkAddress, Project, TokenItem } from "../api/types";
+import { buildWatchPrompt } from "../components/AutopilotBar";
 import { CopyButton } from "../components/CopyButton";
+import { DarkSelect } from "../components/DarkSelect";
 import { StatusBadge } from "../components/StatusBadge";
 import { useI18n } from "../i18n";
 import { APP_VERSION, formatRelativeTime, isTauri, tauriInvoke } from "../lib/platform";
@@ -10,6 +12,7 @@ import { APP_VERSION, formatRelativeTime, isTauri, tauriInvoke } from "../lib/pl
 interface Props {
   project: Project | null;
   refreshTick?: number;
+  onAgentsUpdated?: () => void;
 }
 
 const CLIENT_TABS = [
@@ -20,6 +23,26 @@ const CLIENT_TABS = [
   { id: "gemini_cli", label: "Gemini CLI" },
   { id: "codex", label: "Codex CLI" },
 ] as const;
+
+const CYRILLIC_MAP: Record<string, string> = {
+  а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "yo", ж: "zh", з: "z", и: "i",
+  й: "y", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t",
+  у: "u", ф: "f", х: "kh", ц: "ts", ч: "ch", ш: "sh", щ: "shch", ъ: "", ы: "y",
+  ь: "", э: "e", ю: "yu", я: "ya",
+};
+
+function autoSlugFromName(name: string, fallbackKind: string): string {
+  const lower = name.trim().toLowerCase();
+  let translit = "";
+  for (const ch of lower) {
+    translit += CYRILLIC_MAP[ch] ?? ch;
+  }
+  const clean = translit.replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+  if (clean.length >= 2 && /^[a-z0-9]/.test(clean)) {
+    return clean;
+  }
+  return `${fallbackKind.replace(/_/g, "-")}-${Math.random().toString(36).slice(2, 6)}`;
+}
 
 async function parseMcpHttpResponse(resp: Response): Promise<Record<string, unknown>> {
   const text = await resp.text();
@@ -46,7 +69,7 @@ async function parseMcpHttpResponse(resp: Response): Promise<Record<string, unkn
   return JSON.parse(text) as Record<string, unknown>;
 }
 
-export function AgentsPage({ project, refreshTick = 0 }: Props) {
+export function AgentsPage({ project, refreshTick = 0, onAgentsUpdated }: Props) {
   const { lang, t } = useI18n();
   const [agents, setAgents] = useState<AgentItem[]>([]);
   const [tokens, setTokens] = useState<TokenItem[]>([]);
@@ -55,12 +78,14 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
 
   // New agent form
   const [slug, setSlug] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState("worker");
   const [runnerKind, setRunnerKind] = useState("antigravity");
   const [caps, setCaps] = useState("");
   const [scopeProject, setScopeProject] = useState(true);
   const [issueToken, setIssueToken] = useState(true);
+  const [showAdvancedForm, setShowAdvancedForm] = useState(false);
   const [freshToken, setFreshToken] = useState<string | null>(null);
   const [tokensByAgent, setTokensByAgent] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
@@ -72,6 +97,8 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
   const [mcpConfigs, setMcpConfigs] = useState<
     Record<string, { file: string; format: string; content: string }>
   >({});
+  const [showManualConfig, setShowManualConfig] = useState(false);
+  const [showTokens, setShowTokens] = useState(false);
   const [installFeedback, setInstallFeedback] = useState<{ ok: boolean; text: string } | null>(
     null
   );
@@ -123,12 +150,15 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
   const handleCreateAgent = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    const effectiveSlug = slugTouched && slug.trim()
+      ? slug.trim()
+      : autoSlugFromName(displayName, runnerKind);
     try {
       const created = await apiRequest<AgentItem>("/api/agents", {
         method: "POST",
         body: JSON.stringify({
-          slug: slug.trim(),
-          display_name: displayName.trim() || slug.trim(),
+          slug: effectiveSlug,
+          display_name: displayName.trim() || effectiveSlug,
           role,
           runner_kind: runnerKind,
           capabilities: caps
@@ -146,12 +176,15 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
         setTokenInput(tok);
       }
       setConfigAgentId(created.id);
+      setActiveClient(runnerKind === "custom" ? "antigravity" : runnerKind);
       setInstallFeedback(null);
       setMcpTestResult(null);
       setSlug("");
+      setSlugTouched(false);
       setDisplayName("");
       setCaps("");
       await load();
+      onAgentsUpdated?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to register agent");
     }
@@ -170,6 +203,7 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
       setTokenInput("");
     }
     await load();
+    onAgentsUpdated?.();
   };
 
   const handleMintToken = async (e: React.FormEvent) => {
@@ -331,15 +365,19 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
   };
 
   const currentCfg = mcpConfigs[activeClient];
+  const selectedAgentObj = agents.find((a) => a.id === configAgentId) || null;
   const isLocalhostUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(selectedHostUrl);
   const hasRemoteIp = addresses.some((a) => a.kind === "tailscale" || a.kind === "lan");
   const starterPrompt = project
     ? `Connect to AgentHub project "${project.slug}" via MCP.\nCall get_agent_brief(project_slug="${project.slug}") first to load the vision, active tasks, and unread messages, then report readiness or start working.`
     : `Call list_projects() via AgentHub MCP to see available projects, then call get_agent_brief(project_slug="<slug>") to load full context.`;
+  const watchPrompt = project
+    ? buildWatchPrompt(project.slug, selectedAgentObj?.slug)
+    : starterPrompt;
 
   return (
     <div className="space-y-4">
-      {freshToken && (
+      {freshToken && showManualConfig && (
         <div className="border border-[#3D9970] bg-[#121418] p-3">
           <div className="mb-1.5 text-xs font-semibold text-[#3D9970]">
             {t.agents.newTokenNotice}
@@ -357,91 +395,116 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
             {t.agents.registerAgent}
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="mb-1 block text-[11px] text-[#9A9FA8]">{t.agents.slug}</label>
-              <input
-                type="text"
-                required
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-                placeholder="bob-opencode"
-                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-[#9A9FA8]">{t.agents.displayName}</label>
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Bob OpenCode"
-                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 text-xs text-[#EDEDEF]"
-              />
-            </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-[#9A9FA8]">{t.agents.displayName}</label>
+            <input
+              type="text"
+              required={!showAdvancedForm || !slug.trim()}
+              value={displayName}
+              onChange={(e) => {
+                setDisplayName(e.target.value);
+                if (!slugTouched) {
+                  setSlug(autoSlugFromName(e.target.value, runnerKind));
+                }
+              }}
+              placeholder={t.agents.agentNamePlaceholder}
+              className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 text-xs text-[#EDEDEF] placeholder-[#656B76]"
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="mb-1 block text-[11px] text-[#9A9FA8]">{t.agents.role}</label>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-                className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-              >
-                <option value="worker">worker</option>
-                <option value="orchestrator">orchestrator</option>
-                <option value="reviewer">reviewer</option>
-              </select>
-            </div>
             <div>
               <label className="mb-1 block text-[11px] text-[#9A9FA8]">{t.agents.runnerKind}</label>
-              <select
+              <DarkSelect
                 value={runnerKind}
-                onChange={(e) => setRunnerKind(e.target.value)}
-                className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-              >
-                <option value="antigravity">antigravity</option>
-                <option value="opencode">opencode</option>
-                <option value="claude_code">claude_code</option>
-                <option value="codex">codex</option>
-                <option value="gemini_cli">gemini_cli</option>
-                <option value="cursor">cursor</option>
-                <option value="custom">custom</option>
-              </select>
+                onChange={setRunnerKind}
+                options={[
+                  { value: "antigravity", label: "antigravity" },
+                  { value: "opencode", label: "opencode" },
+                  { value: "claude_code", label: "claude_code" },
+                  { value: "codex", label: "codex" },
+                  { value: "gemini_cli", label: "gemini_cli" },
+                  { value: "cursor", label: "cursor" },
+                  { value: "custom", label: "custom" },
+                ]}
+                className="w-full font-mono"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-[#9A9FA8]">{t.agents.role}</label>
+              <DarkSelect
+                value={role}
+                onChange={setRole}
+                options={[
+                  { value: "worker", label: "worker" },
+                  { value: "orchestrator", label: "orchestrator" },
+                  { value: "reviewer", label: "reviewer" },
+                ]}
+                className="w-full font-mono"
+              />
             </div>
           </div>
 
-          <input
-            type="text"
-            value={caps}
-            onChange={(e) => setCaps(e.target.value)}
-            placeholder={t.agents.capabilities}
-            className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 text-xs text-[#EDEDEF] placeholder-[#656B76]"
-          />
+          <button
+            type="button"
+            onClick={() => setShowAdvancedForm((prev) => !prev)}
+            className="inline-flex items-center gap-1 text-[11px] text-[#9A9FA8] hover:text-[#EDEDEF] cursor-pointer"
+          >
+            <ChevronDown
+              className={`h-3 w-3 transition-transform ${showAdvancedForm ? "rotate-180" : ""}`}
+              strokeWidth={1.5}
+            />
+            {showAdvancedForm ? t.tasks.hideAdvanced : t.tasks.advancedToggle}
+          </button>
 
-          <div className="flex flex-wrap gap-4 text-xs text-[#9A9FA8]">
-            {project && (
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          {showAdvancedForm && (
+            <div className="space-y-2.5 border-t border-[#262A33] pt-2.5">
+              <div>
+                <label className="mb-1 block text-[11px] text-[#9A9FA8]">{t.agents.slug}</label>
                 <input
-                  type="checkbox"
-                  checked={scopeProject}
-                  onChange={(e) => setScopeProject(e.target.checked)}
+                  type="text"
+                  value={slug}
+                  onChange={(e) => {
+                    setSlugTouched(true);
+                    setSlug(e.target.value);
+                  }}
+                  placeholder="auto-generated"
+                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
                 />
-                <span>
-                  {t.agents.projectScope}: <code className="font-mono">{project.slug}</code>
-                </span>
-              </label>
-            )}
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              </div>
+
               <input
-                type="checkbox"
-                checked={issueToken}
-                onChange={(e) => setIssueToken(e.target.checked)}
+                type="text"
+                value={caps}
+                onChange={(e) => setCaps(e.target.value)}
+                placeholder={t.agents.capabilities}
+                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 text-xs text-[#EDEDEF] placeholder-[#656B76]"
               />
-              <span>{t.agents.issueTokenNow}</span>
-            </label>
-          </div>
+
+              <div className="flex flex-wrap gap-4 text-xs text-[#9A9FA8]">
+                {project && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scopeProject}
+                      onChange={(e) => setScopeProject(e.target.checked)}
+                    />
+                    <span>
+                      {t.agents.projectScope}: <code className="font-mono">{project.slug}</code>
+                    </span>
+                  </label>
+                )}
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={issueToken}
+                    onChange={(e) => setIssueToken(e.target.checked)}
+                  />
+                  <span>{t.agents.issueTokenNow}</span>
+                </label>
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="border border-[#B84A4A] bg-[#0C0D10] px-2.5 py-1.5 text-xs text-[#B84A4A]">
@@ -505,25 +568,18 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
           <span className="text-xs font-semibold uppercase tracking-wider text-[#EDEDEF]">
             {t.agents.mcpConfigTitle}
           </span>
-          <div className="flex flex-wrap items-center gap-2">
-            <select
+          <div className="w-64">
+            <DarkSelect
               value={selectedHostUrl}
-              onChange={(e) => setSelectedHostUrl(e.target.value)}
-              className="border border-[#262A33] bg-[#0C0D10] px-2 py-1 font-mono text-xs text-[#EDEDEF]"
-            >
-              <option value={getHubUrl()}>Current: {getHubUrl()}</option>
-              {addresses.map((addr) => (
-                <option key={addr.ip} value={addr.hub_url}>
-                  {addr.label}: {addr.hub_url}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder={t.agents.pasteToken}
-              className="w-64 border border-[#262A33] bg-[#0C0D10] px-2 py-1 font-mono text-xs text-[#EDEDEF] placeholder-[#656B76]"
+              onChange={setSelectedHostUrl}
+              options={[
+                { value: getHubUrl(), label: `Current: ${getHubUrl()}` },
+                ...addresses.map((addr) => ({
+                  value: addr.hub_url,
+                  label: `${addr.label}: ${addr.hub_url}`,
+                })),
+              ]}
+              className="w-full font-mono"
             />
           </div>
         </div>
@@ -552,54 +608,54 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
         </div>
 
         {currentCfg ? (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[11px] text-[#9A9FA8]">{currentCfg.file}</span>
               <div className="flex flex-wrap items-center gap-2">
-                {isTauri() && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={rotating}
-                      onClick={() => void handleRotateAndInstall()}
-                      className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-2.5 py-1 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] disabled:opacity-50 cursor-pointer"
-                    >
-                      <RefreshCw className="h-3 w-3" strokeWidth={1.75} />
-                      {t.agents.rotateAndInstall}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleInstallLocal()}
-                      className="border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] hover:border-[#3A404D] cursor-pointer"
-                    >
-                      {t.agents.installLocal}
-                    </button>
-                  </>
-                )}
-                {!isTauri() && (
+                {isTauri() ? (
                   <button
                     type="button"
                     disabled={rotating}
                     onClick={() => void handleRotateAndInstall()}
-                    className="inline-flex items-center gap-1.5 border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] hover:border-[#3A404D] disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-3 py-1.5 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] disabled:opacity-50 cursor-pointer"
                   >
-                    <RefreshCw className="h-3 w-3" strokeWidth={1.5} />
+                    <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    {t.agents.quickConnectBtn}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={rotating}
+                    onClick={() => void handleRotateAndInstall()}
+                    className="inline-flex items-center gap-1.5 bg-[#EDEDEF] px-3 py-1.5 text-xs font-semibold text-[#0C0D10] hover:bg-[#D8DADF] disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
                     {t.agents.rotateToken}
                   </button>
                 )}
+
                 <button
                   type="button"
                   disabled={testingMcp}
                   onClick={() => void handleTestMcp()}
-                  className="inline-flex items-center gap-1.5 border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] hover:border-[#3A404D] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#EDEDEF] hover:border-[#3A404D] disabled:opacity-50 cursor-pointer"
                 >
-                  <Activity className="h-3 w-3" strokeWidth={1.5} />
+                  <Activity className="h-3.5 w-3.5" strokeWidth={1.5} />
                   {testingMcp ? t.agents.testingMcp : t.agents.testMcp}
                 </button>
-                <CopyButton text={starterPrompt} label={t.agents.copyStarterPrompt} />
-                <CopyButton text={currentCfg.content} />
+
+                <CopyButton text={watchPrompt} label={t.agents.copyWatchPrompt} />
+
+                <button
+                  type="button"
+                  onClick={() => setShowManualConfig((prev) => !prev)}
+                  className="border border-[#262A33] bg-[#191C22] px-2.5 py-1.5 text-xs text-[#9A9FA8] hover:text-[#EDEDEF] cursor-pointer"
+                >
+                  {showManualConfig ? t.agents.hideManualConfig : t.agents.showManualConfig}
+                </button>
               </div>
             </div>
+
             {installFeedback && (
               <div
                 className={`border px-2.5 py-1.5 font-mono text-[11px] ${
@@ -622,9 +678,36 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
                 {mcpTestResult.text}
               </div>
             )}
-            <pre className="overflow-x-auto border border-[#262A33] bg-[#0C0D10] p-3 font-mono text-xs text-[#EDEDEF]">
-              {currentCfg.content}
-            </pre>
+
+            {showManualConfig && (
+              <div className="space-y-2 border-t border-[#262A33] pt-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <input
+                    type="text"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                    placeholder={t.agents.pasteToken}
+                    className="min-w-[220px] flex-1 border border-[#262A33] bg-[#0C0D10] px-2.5 py-1 font-mono text-xs text-[#EDEDEF] placeholder-[#656B76]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isTauri() && (
+                      <button
+                        type="button"
+                        onClick={() => void handleInstallLocal()}
+                        className="border border-[#262A33] bg-[#191C22] px-2.5 py-1 text-xs text-[#EDEDEF] hover:border-[#3A404D] cursor-pointer"
+                      >
+                        {t.agents.installLocal}
+                      </button>
+                    )}
+                    <CopyButton text={starterPrompt} label={t.agents.copyStarterPrompt} />
+                    <CopyButton text={currentCfg.content} />
+                  </div>
+                </div>
+                <pre className="overflow-x-auto border border-[#262A33] bg-[#0C0D10] p-3 font-mono text-xs text-[#EDEDEF]">
+                  {currentCfg.content}
+                </pre>
+              </div>
+            )}
           </div>
         ) : (
           <div className="text-xs text-[#656B76]">Register an agent to generate MCP configs.</div>
@@ -632,62 +715,74 @@ export function AgentsPage({ project, refreshTick = 0 }: Props) {
       </div>
 
       <div className="border border-[#262A33] bg-[#121418] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#EDEDEF]">
+        <button
+          type="button"
+          onClick={() => setShowTokens((prev) => !prev)}
+          className="flex w-full items-center justify-between text-left cursor-pointer"
+        >
+          <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#EDEDEF]">
             <KeyRound className="h-3.5 w-3.5" strokeWidth={1.5} />
-            {t.agents.tokensTitle}
-          </div>
-          <form onSubmit={handleMintToken} className="flex gap-2">
-            <input
-              type="text"
-              value={tokenName}
-              onChange={(e) => setTokenName(e.target.value)}
-              placeholder={t.agents.tokenName}
-              className="border border-[#262A33] bg-[#0C0D10] px-2.5 py-1 text-xs text-[#EDEDEF] placeholder-[#656B76]"
-            />
-            <button
-              type="submit"
-              className="bg-[#EDEDEF] px-3 py-1 text-xs font-semibold text-[#0C0D10] cursor-pointer"
-            >
-              {t.agents.mintToken}
-            </button>
-          </form>
-        </div>
+            {t.agents.tokensTitle} ({tokens.length})
+          </span>
+          <span className="text-[11px] text-[#9A9FA8]">
+            {showTokens ? t.agents.hideTokens : t.agents.showTokens}
+          </span>
+        </button>
 
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-[#262A33] font-mono text-[11px] uppercase text-[#656B76]">
-                <th className="py-1.5 pr-3">Name</th>
-                <th className="py-1.5 pr-3">Prefix</th>
-                <th className="py-1.5 pr-3">Agent</th>
-                <th className="py-1.5 pr-3">Scopes</th>
-                <th className="py-1.5 text-right">{t.common.actions}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#262A33]">
-              {tokens.map((tok) => (
-                <tr key={tok.id}>
-                  <td className="py-2 pr-3 text-[#EDEDEF]">{tok.name}</td>
-                  <td className="py-2 pr-3 font-mono text-[#9A9FA8]">{tok.token_prefix}...</td>
-                  <td className="py-2 pr-3 font-mono text-[#9A9FA8]">{tok.agent_slug || "—"}</td>
-                  <td className="py-2 pr-3 font-mono text-[11px] text-[#656B76]">
-                    {tok.scopes.join(", ")}
-                  </td>
-                  <td className="py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => void handleRevokeToken(tok.id)}
-                      className="text-xs text-[#B84A4A] hover:underline cursor-pointer"
-                    >
-                      {t.common.revoke}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        {showTokens && (
+          <div className="space-y-3 border-t border-[#262A33] pt-3">
+            <form onSubmit={handleMintToken} className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={tokenName}
+                onChange={(e) => setTokenName(e.target.value)}
+                placeholder={t.agents.tokenName}
+                className="flex-1 min-w-[180px] border border-[#262A33] bg-[#0C0D10] px-2.5 py-1 text-xs text-[#EDEDEF] placeholder-[#656B76]"
+              />
+              <button
+                type="submit"
+                className="bg-[#EDEDEF] px-3 py-1 text-xs font-semibold text-[#0C0D10] cursor-pointer"
+              >
+                {t.agents.mintToken}
+              </button>
+            </form>
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#262A33] font-mono text-[11px] uppercase text-[#656B76]">
+                    <th className="py-1.5 pr-3">Name</th>
+                    <th className="py-1.5 pr-3">Prefix</th>
+                    <th className="py-1.5 pr-3">Agent</th>
+                    <th className="py-1.5 pr-3">Scopes</th>
+                    <th className="py-1.5 text-right">{t.common.actions}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#262A33]">
+                  {tokens.map((tok) => (
+                    <tr key={tok.id}>
+                      <td className="py-2 pr-3 text-[#EDEDEF]">{tok.name}</td>
+                      <td className="py-2 pr-3 font-mono text-[#9A9FA8]">{tok.token_prefix}...</td>
+                      <td className="py-2 pr-3 font-mono text-[#9A9FA8]">{tok.agent_slug || "—"}</td>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-[#656B76]">
+                        {tok.scopes.join(", ")}
+                      </td>
+                      <td className="py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void handleRevokeToken(tok.id)}
+                          className="text-xs text-[#B84A4A] hover:underline cursor-pointer"
+                        >
+                          {t.common.revoke}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

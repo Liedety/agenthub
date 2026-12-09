@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 import pytest
@@ -304,5 +305,279 @@ async def test_mcp_brief_project_tools_and_rbac(client):
 
         del_out = await mcp_tools.delete_task("brief-proj", t_done["id"])
         assert del_out["deleted"] is True
+    finally:
+        current_mcp_principal.reset(tok)
+
+
+@pytest.mark.asyncio
+async def test_account_list_and_password_delete(client):
+    # 1. Setup first admin + project + member + agent
+    adm = await client.post(
+        "/api/auth/setup",
+        json={"username": "admin1", "display_name": "Admin One", "password": "secret12345"},
+    )
+    assert adm.status_code == 201
+    adm_data = adm.json()
+    adm_id = adm_data["user"]["id"]
+    adm_headers = {"Authorization": f"Bearer {adm_data['access_token']}"}
+
+    proj = (
+        await client.post(
+            "/api/projects",
+            headers=adm_headers,
+            json={"name": "Accounts Proj", "slug": "acc-proj"},
+        )
+    ).json()
+
+    inv = (
+        await client.post(
+            f"/api/projects/{proj['slug']}/invites",
+            headers=adm_headers,
+            json={"role": "member", "max_uses": 1},
+        )
+    ).json()
+    mem = (
+        await client.post(
+            "/api/auth/register-with-invite",
+            json={
+                "invite_code": inv["code"],
+                "username": "member1",
+                "display_name": "Member One",
+                "password": "secret12345",
+            },
+        )
+    ).json()
+    mem_id = mem["user"]["id"]
+    mem_headers = {"Authorization": f"Bearer {mem['access_token']}"}
+
+    ag = await client.post(
+        "/api/agents",
+        headers=mem_headers,
+        json={"slug": "mem-agent", "display_name": "Mem Agent", "role": "worker"},
+    )
+    assert ag.status_code == 201
+
+    # 2. GET /api/users visibility & counts
+    mem_list = await client.get("/api/users", headers=mem_headers)
+    assert mem_list.status_code == 200
+    assert len(mem_list.json()) == 1
+    assert mem_list.json()[0]["username"] == "member1"
+    assert mem_list.json()[0]["is_me"] is True
+
+    adm_list = await client.get("/api/users", headers=adm_headers)
+    assert adm_list.status_code == 200
+    by_name = {u["username"]: u for u in adm_list.json()}
+    assert set(by_name) == {"admin1", "member1"}
+    assert by_name["admin1"]["is_admin"] is True
+    assert by_name["admin1"]["is_me"] is True
+    assert by_name["admin1"]["project_count"] == 1
+    assert by_name["member1"]["is_admin"] is False
+    assert by_name["member1"]["is_me"] is False
+    assert by_name["member1"]["project_count"] == 1
+    assert by_name["member1"]["agent_count"] == 1
+
+    # 3. Password & authorization guards
+    r_forbid = await client.post(
+        f"/api/users/{adm_id}/delete",
+        headers=mem_headers,
+        json={"password": "secret12345"},
+    )
+    assert r_forbid.status_code == 403
+
+    r_bad_pw = await client.post(
+        f"/api/users/{mem_id}/delete",
+        headers=adm_headers,
+        json={"password": "wrongpassword"},
+    )
+    assert r_bad_pw.status_code == 401
+
+    r_last_adm = await client.post(
+        f"/api/users/{adm_id}/delete",
+        headers=adm_headers,
+        json={"password": "secret12345"},
+    )
+    assert r_last_adm.status_code == 409
+
+    # 4. Delete member with admin password -> remaining_users == 1
+    r_del_mem = await client.post(
+        f"/api/users/{mem_id}/delete",
+        headers=adm_headers,
+        json={"password": "secret12345"},
+    )
+    assert r_del_mem.status_code == 200
+    del_mem_data = r_del_mem.json()
+    assert del_mem_data["deleted"] is True
+    assert del_mem_data["self_deleted"] is False
+    assert del_mem_data["remaining_users"] == 1
+
+    # 5. Sole remaining admin self-delete resets hub to needs_setup=True
+    r_del_self = await client.post(
+        f"/api/users/{adm_id}/delete",
+        headers=adm_headers,
+        json={"password": "secret12345"},
+    )
+    assert r_del_self.status_code == 200
+    del_self_data = r_del_self.json()
+    assert del_self_data["deleted"] is True
+    assert del_self_data["self_deleted"] is True
+    assert del_self_data["remaining_users"] == 0
+
+    status_res = await client.get("/api/auth/setup-status")
+    assert status_res.status_code == 200
+    assert status_res.json()["needs_setup"] is True
+
+
+@pytest.mark.asyncio
+async def test_jwt_claim_with_agent_slug_and_wait_for_task(client):
+    lead = (
+        await client.post(
+            "/api/auth/setup",
+            json={"username": "lead2", "display_name": "Lead Two", "password": "password123"},
+        )
+    ).json()
+    lead_headers = {"Authorization": f"Bearer {lead['access_token']}"}
+
+    proj = (
+        await client.post(
+            "/api/projects",
+            headers=lead_headers,
+            json={"name": "Watch Proj", "slug": "watch-proj"},
+        )
+    ).json()
+
+    inv = (
+        await client.post(
+            f"/api/projects/{proj['slug']}/invites",
+            headers=lead_headers,
+            json={"role": "member", "max_uses": 1},
+        )
+    ).json()
+    worker_reg = (
+        await client.post(
+            "/api/auth/register-with-invite",
+            json={
+                "invite_code": inv["code"],
+                "username": "worker2",
+                "display_name": "Worker Two",
+                "password": "password123",
+            },
+        )
+    ).json()
+    worker_user = worker_reg["user"]
+    worker_headers = {"Authorization": f"Bearer {worker_reg['access_token']}"}
+
+    await client.post(
+        "/api/agents",
+        headers=lead_headers,
+        json={"slug": "l-agent", "display_name": "Lead Agent", "role": "orchestrator"},
+    )
+    worker_ag = (
+        await client.post(
+            "/api/agents",
+            headers=worker_headers,
+            json={
+                "slug": "w-agent",
+                "display_name": "Worker Agent",
+                "role": "worker",
+                "project_slug": proj["slug"],
+            },
+        )
+    ).json()
+
+    t1 = (
+        await client.post(
+            f"/api/projects/{proj['slug']}/tasks",
+            headers=lead_headers,
+            json={"title": "JWT claimable task", "status": "ready"},
+        )
+    ).json()
+
+    # Non-admin JWT user cannot claim on behalf of another user's agent_slug
+    bad_claim = await client.post(
+        f"/api/projects/{proj['slug']}/tasks/claim",
+        headers=worker_headers,
+        json={"agent_slug": "l-agent"},
+    )
+    assert bad_claim.status_code == 403
+
+    # JWT user claiming with their own agent_slug succeeds
+    ok_claim = await client.post(
+        f"/api/projects/{proj['slug']}/tasks/claim",
+        headers=worker_headers,
+        json={"agent_slug": "w-agent"},
+    )
+    assert ok_claim.status_code == 200
+    ok_data = ok_claim.json()
+    assert ok_data["claimed"] is True
+    assert ok_data["task_context"]["task"]["id"] == t1["id"]
+
+    # Create t2 for wait_for_task immediate pickup, idle check, and concurrent wakeup
+    t2 = (
+        await client.post(
+            f"/api/projects/{proj['slug']}/tasks",
+            headers=lead_headers,
+            json={"title": "Immediate wait task", "status": "ready"},
+        )
+    ).json()
+
+    worker_principal = Principal(
+        user_id=uuid.UUID(worker_user["id"]),
+        username=worker_user["username"],
+        display_name=worker_user["display_name"],
+        is_admin=False,
+        scopes=frozenset({"read", "write", "orchestrate", "runner"}),
+        auth_type="pat",
+        agent_id=uuid.UUID(worker_ag["id"]),
+        agent_slug=worker_ag["slug"],
+        token_project_id=uuid.UUID(proj["id"]),
+    )
+    tok = current_mcp_principal.set(worker_principal)
+    try:
+        # Finish t1 first, then wait_for_task picks up t2 immediately
+        await mcp_tools.complete_task_run(
+            project_slug=proj["slug"],
+            task_id=t1["id"],
+            summary_md="Done t1",
+            status="done",
+        )
+        imm = await mcp_tools.wait_for_task(proj["slug"], timeout_seconds=2)
+        assert imm["status"] == "task_ready"
+        assert imm["claimed"] is True
+        assert imm["task_context"]["task"]["id"] == t2["id"]
+
+        await mcp_tools.complete_task_run(
+            project_slug=proj["slug"],
+            task_id=t2["id"],
+            summary_md="Done t2",
+            status="done",
+        )
+
+        # Empty queue returns idle
+        idle_res = await mcp_tools.wait_for_task(proj["slug"], timeout_seconds=1)
+        assert idle_res["status"] == "idle"
+        assert idle_res["claimed"] is False
+
+        # Concurrent wakeup when task created 0.2s later
+        async def delayed_create():
+            await asyncio.sleep(0.2)
+            return await client.post(
+                f"/api/projects/{proj['slug']}/tasks",
+                headers=lead_headers,
+                json={
+                    "title": "Wakeup task",
+                    "status": "ready",
+                    "assigned_agent_slug": "w-agent",
+                },
+            )
+
+        wait_res, created_res = await asyncio.gather(
+            mcp_tools.wait_for_task(proj["slug"], timeout_seconds=5),
+            delayed_create(),
+        )
+        assert created_res.status_code == 201
+        created_task = created_res.json()
+        assert wait_res["status"] == "task_ready"
+        assert wait_res["claimed"] is True
+        assert wait_res["task_context"]["task"]["id"] == created_task["id"]
     finally:
         current_mcp_principal.reset(tok)

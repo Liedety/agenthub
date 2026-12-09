@@ -30,6 +30,7 @@ class EventHub:
         self._ui_by_user: dict[uuid.UUID, set[WebSocket]] = defaultdict(set)
         self._runner_by_agent: dict[uuid.UUID, RunnerConnection] = {}
         self._project_subs: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)  # project_id -> user_ids
+        self._project_waiters: dict[uuid.UUID, set[asyncio.Event]] = defaultdict(set)
 
     async def register_ui(
         self, user_id: uuid.UUID, project_ids: list[uuid.UUID], ws: WebSocket
@@ -87,6 +88,29 @@ class EventHub:
     def is_runner_connected(self, agent_id: uuid.UUID) -> bool:
         return agent_id in self._runner_by_agent
 
+    async def notify_project_waiters(self, project_id: uuid.UUID) -> None:
+        async with self._lock:
+            waiters = list(self._project_waiters.get(project_id, set()))
+        for ev in waiters:
+            ev.set()
+
+    async def wait_project_event(self, project_id: uuid.UUID, timeout: float) -> bool:
+        ev = asyncio.Event()
+        async with self._lock:
+            self._project_waiters[project_id].add(ev)
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=max(0.1, timeout))
+            return True
+        except TimeoutError:
+            return False
+        finally:
+            async with self._lock:
+                waiters = self._project_waiters.get(project_id)
+                if waiters is not None:
+                    waiters.discard(ev)
+                    if not waiters:
+                        self._project_waiters.pop(project_id, None)
+
     async def broadcast_project(
         self,
         project_id: uuid.UUID,
@@ -117,6 +141,8 @@ class EventHub:
                 stale.append((uid, ws))
         for uid, ws in stale:
             await self.unregister_ui(uid, ws)
+        if event_type.startswith(("task.", "message.")):
+            await self.notify_project_waiters(project_id)
 
     async def send_to_user(
         self, user_id: uuid.UUID, event_type: str, payload: dict[str, Any]

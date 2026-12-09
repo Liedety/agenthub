@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import ALL_SCOPES, Principal, get_current_principal
@@ -15,7 +15,21 @@ from app.auth.security import (
     hash_password,
     verify_password,
 )
-from app.db.models import Agent, ApiToken, Project, ProjectMember, User
+from app.db.models import (
+    Agent,
+    ApiToken,
+    Document,
+    DocumentChunk,
+    DocumentRevision,
+    Message,
+    Project,
+    ProjectInvite,
+    ProjectMember,
+    Task,
+    TaskDependency,
+    TaskRun,
+    User,
+)
 from app.db.session import get_db
 from app.services.errors import ConflictError, ForbiddenError, NotFoundError
 from app.services.projects import validate_invite_for_use
@@ -46,6 +60,10 @@ class CreateTokenRequest(BaseModel):
     agent_id: uuid.UUID | None = None
     project_slug: str | None = None
     scopes: list[str] = Field(default_factory=lambda: ["read", "write", "orchestrate", "runner"])
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
 
 
 def _user_dict(user: User) -> dict:
@@ -256,3 +274,206 @@ async def revoke_token(
     tok.revoked_at = datetime.now(timezone.utc)
     await session.commit()
     return {"revoked": True, "id": str(token_id)}
+
+
+@router.get("/users")
+async def list_accounts(
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    stmt = select(User).order_by(User.created_at.asc())
+    if not principal.is_admin:
+        stmt = stmt.where(User.id == principal.user_id)
+    users = list((await session.execute(stmt)).scalars().all())
+    if not users:
+        return []
+
+    user_ids = [u.id for u in users]
+    pm_counts = dict(
+        (
+            await session.execute(
+                select(ProjectMember.user_id, func.count(ProjectMember.project_id))
+                .where(ProjectMember.user_id.in_(user_ids))
+                .group_by(ProjectMember.user_id)
+            )
+        ).all()
+    )
+    ag_counts = dict(
+        (
+            await session.execute(
+                select(Agent.owner_user_id, func.count(Agent.id))
+                .where(Agent.owner_user_id.in_(user_ids))
+                .group_by(Agent.owner_user_id)
+            )
+        ).all()
+    )
+
+    return [
+        {
+            **_user_dict(u),
+            "project_count": int(pm_counts.get(u.id, 0)),
+            "agent_count": int(ag_counts.get(u.id, 0)),
+            "is_me": u.id == principal.user_id,
+        }
+        for u in users
+    ]
+
+
+@router.post("/users/{user_id}/delete")
+async def delete_account(
+    user_id: uuid.UUID,
+    body: DeleteAccountRequest,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    if user_id != principal.user_id and not principal.is_admin:
+        raise ForbiddenError("Only an administrator can delete other accounts")
+
+    acting = (
+        await session.execute(select(User).where(User.id == principal.user_id))
+    ).scalar_one_or_none()
+    if acting is None or not verify_password(body.password, acting.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid password",
+        )
+
+    target = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if target is None:
+        raise NotFoundError("User not found")
+
+    total_users = int((await session.execute(select(func.count(User.id)))).scalar_one())
+    admin_count = int(
+        (
+            await session.execute(
+                select(func.count(User.id)).where(User.is_admin.is_(True))
+            )
+        ).scalar_one()
+    )
+    if target.is_admin and admin_count <= 1 and total_users > 1:
+        raise ConflictError(
+            "Cannot delete the last admin while other accounts exist. Delete other accounts first."
+        )
+
+    agent_ids = list(
+        (await session.execute(select(Agent.id).where(Agent.owner_user_id == target.id))).scalars().all()
+    )
+    member_project_ids = list(
+        (
+            await session.execute(
+                select(ProjectMember.project_id).where(ProjectMember.user_id == target.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    # Clear user SET NULL references explicitly
+    await session.execute(
+        update(Project).where(Project.created_by_user_id == target.id).values(created_by_user_id=None)
+    )
+    await session.execute(
+        update(ProjectInvite)
+        .where(ProjectInvite.created_by_user_id == target.id)
+        .values(created_by_user_id=None)
+    )
+    await session.execute(
+        update(Document)
+        .where(Document.updated_by_user_id == target.id)
+        .values(updated_by_user_id=None)
+    )
+    await session.execute(
+        update(Task).where(Task.created_by_user_id == target.id).values(created_by_user_id=None)
+    )
+    await session.execute(
+        update(TaskRun)
+        .where(TaskRun.requested_by_user_id == target.id)
+        .values(requested_by_user_id=None)
+    )
+    await session.execute(
+        update(Message).where(Message.from_user_id == target.id).values(from_user_id=None)
+    )
+
+    if agent_ids:
+        await session.execute(
+            update(Document)
+            .where(Document.updated_by_agent_id.in_(agent_ids))
+            .values(updated_by_agent_id=None)
+        )
+        await session.execute(
+            update(Task).where(Task.assigned_agent_id.in_(agent_ids)).values(assigned_agent_id=None)
+        )
+        await session.execute(
+            update(Task)
+            .where(Task.created_by_agent_id.in_(agent_ids))
+            .values(created_by_agent_id=None)
+        )
+        await session.execute(
+            update(TaskRun)
+            .where(TaskRun.requested_by_agent_id.in_(agent_ids))
+            .values(requested_by_agent_id=None)
+        )
+        await session.execute(
+            update(Message).where(Message.from_agent_id.in_(agent_ids)).values(from_agent_id=None)
+        )
+        await session.execute(
+            update(Message).where(Message.to_agent_id.in_(agent_ids)).values(to_agent_id=None)
+        )
+        await session.execute(delete(TaskRun).where(TaskRun.agent_id.in_(agent_ids)))
+        await session.execute(delete(ApiToken).where(ApiToken.agent_id.in_(agent_ids)))
+
+    await session.execute(delete(ApiToken).where(ApiToken.user_id == target.id))
+    if agent_ids:
+        await session.execute(delete(Agent).where(Agent.id.in_(agent_ids)))
+    await session.execute(delete(ProjectMember).where(ProjectMember.user_id == target.id))
+    await session.delete(target)
+    await session.flush()
+
+    # Remove orphaned projects with zero remaining members
+    for pid in member_project_ids:
+        rem = int(
+            (
+                await session.execute(
+                    select(func.count(ProjectMember.user_id)).where(ProjectMember.project_id == pid)
+                )
+            ).scalar_one()
+        )
+        if rem == 0:
+            doc_ids = list(
+                (await session.execute(select(Document.id).where(Document.project_id == pid)))
+                .scalars()
+                .all()
+            )
+            task_ids = list(
+                (await session.execute(select(Task.id).where(Task.project_id == pid)))
+                .scalars()
+                .all()
+            )
+            await session.execute(delete(DocumentChunk).where(DocumentChunk.project_id == pid))
+            if doc_ids:
+                await session.execute(
+                    delete(DocumentRevision).where(DocumentRevision.document_id.in_(doc_ids))
+                )
+            await session.execute(delete(Document).where(Document.project_id == pid))
+            await session.execute(delete(Message).where(Message.project_id == pid))
+            if task_ids:
+                await session.execute(delete(TaskRun).where(TaskRun.task_id.in_(task_ids)))
+                await session.execute(
+                    delete(TaskDependency).where(
+                        (TaskDependency.task_id.in_(task_ids))
+                        | (TaskDependency.depends_on_task_id.in_(task_ids))
+                    )
+                )
+            await session.execute(delete(Task).where(Task.project_id == pid))
+            await session.execute(delete(ProjectInvite).where(ProjectInvite.project_id == pid))
+            await session.execute(delete(ApiToken).where(ApiToken.project_id == pid))
+            await session.execute(update(Agent).where(Agent.project_id == pid).values(project_id=None))
+            await session.execute(delete(Project).where(Project.id == pid))
+
+    await session.commit()
+    return {
+        "deleted": True,
+        "user_id": str(user_id),
+        "self_deleted": user_id == principal.user_id,
+        "remaining_users": max(0, total_users - 1),
+    }

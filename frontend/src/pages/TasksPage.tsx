@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { GitBranch, Pencil, Plus, Send, Trash2, X } from "lucide-react";
+import { ChevronDown, GitBranch, Pencil, Plus, Send, Trash2, X } from "lucide-react";
 import { apiRequest } from "../api/client";
 import type { AgentItem, DocSummary, Project, TaskItem } from "../api/types";
+import { AutopilotBar, type AutopilotState } from "../components/AutopilotBar";
 import { CopyButton } from "../components/CopyButton";
+import { DarkSelect } from "../components/DarkSelect";
 import { MarkdownView } from "../components/MarkdownView";
 import { StatusBadge } from "../components/StatusBadge";
 import { useI18n } from "../i18n";
@@ -10,6 +12,12 @@ import { useI18n } from "../i18n";
 interface Props {
   project: Project;
   refreshTick: number;
+  autopilotState: AutopilotState;
+  onToggleAutopilot: (enabled: boolean) => void;
+  onChangeAutopilotAgent: (agentSlug: string) => void;
+  onStopAutopilotRun: () => void;
+  onGoToAgents: () => void;
+  onTasksChanged?: () => void;
 }
 
 const COLUMNS = ["ready", "dispatched", "in_progress", "in_review", "blocked", "done"] as const;
@@ -24,7 +32,16 @@ const ALL_STATUSES = [
   "cancelled",
 ] as const;
 
-export function TasksPage({ project, refreshTick }: Props) {
+export function TasksPage({
+  project,
+  refreshTick,
+  autopilotState,
+  onToggleAutopilot,
+  onChangeAutopilotAgent,
+  onStopAutopilotRun,
+  onGoToAgents,
+  onTasksChanged,
+}: Props) {
   const { t } = useI18n();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [agents, setAgents] = useState<AgentItem[]>([]);
@@ -32,6 +49,7 @@ export function TasksPage({ project, refreshTick }: Props) {
   const [view, setView] = useState<"table" | "board">("table");
   const [selected, setSelected] = useState<TaskItem | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [showCreateAdvanced, setShowCreateAdvanced] = useState(false);
   const [taskError, setTaskError] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
@@ -111,8 +129,10 @@ export function TasksPage({ project, refreshTick }: Props) {
     setAssignee("");
     setDepIds([]);
     setDocIds([]);
+    setShowCreateAdvanced(false);
     setShowCreate(false);
     await load();
+    onTasksChanged?.();
   };
 
   const handleDispatch = async (e: React.FormEvent) => {
@@ -138,6 +158,7 @@ export function TasksPage({ project, refreshTick }: Props) {
         body: JSON.stringify({ status }),
       });
       await load();
+      onTasksChanged?.();
     } catch (err) {
       setTaskError(err instanceof Error ? err.message : "Failed to update task status");
     }
@@ -194,6 +215,7 @@ export function TasksPage({ project, refreshTick }: Props) {
       setSelected(null);
       setEditing(false);
       await load();
+      onTasksChanged?.();
     } catch (err) {
       setTaskError(err instanceof Error ? err.message : "Failed to delete task");
     }
@@ -228,6 +250,16 @@ export function TasksPage({ project, refreshTick }: Props) {
 
   return (
     <div className="space-y-4">
+      <AutopilotBar
+        project={project}
+        agents={agents}
+        state={autopilotState}
+        onToggleEnabled={onToggleAutopilot}
+        onChangeAgent={onChangeAutopilotAgent}
+        onStopRun={onStopAutopilotRun}
+        onGoToAgents={onGoToAgents}
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex border border-[#262A33]">
           <button
@@ -274,9 +306,7 @@ export function TasksPage({ project, refreshTick }: Props) {
                 <th className="px-3 py-2">ID</th>
                 <th className="px-3 py-2">{t.tasks.title}</th>
                 <th className="px-3 py-2">{t.common.status}</th>
-                <th className="px-3 py-2">{t.tasks.priority}</th>
                 <th className="px-3 py-2">{t.tasks.assignee}</th>
-                <th className="px-3 py-2">{t.tasks.branch}</th>
                 <th className="px-3 py-2 text-right">{t.common.actions}</th>
               </tr>
             </thead>
@@ -299,14 +329,8 @@ export function TasksPage({ project, refreshTick }: Props) {
                   <td className="px-3 py-2">
                     <StatusBadge status={task.status} />
                   </td>
-                  <td className="px-3 py-2 font-mono uppercase text-[11px] text-[#9A9FA8]">
-                    {task.priority}
-                  </td>
                   <td className="px-3 py-2 font-mono text-[#9A9FA8]">
                     {task.assigned_agent_slug || "—"}
-                  </td>
-                  <td className="px-3 py-2 font-mono text-[11px] text-[#656B76]">
-                    {task.git_branch}
                   </td>
                   <td
                     className="px-3 py-2 text-right"
@@ -400,18 +424,15 @@ export function TasksPage({ project, refreshTick }: Props) {
               <CopyButton text={buildTaskPrompt(selected)} label={t.tasks.copyPrompt} />
               {project.my_role !== "viewer" && (
                 <>
-                  <select
-                    aria-label={t.tasks.changeStatus}
-                    value={selected.status}
-                    onChange={(e) => void updateStatus(selected.id, e.target.value)}
-                    className="border border-[#262A33] bg-[#0C0D10] px-2 py-1 font-mono text-xs text-[#EDEDEF]"
-                  >
-                    {ALL_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="w-36">
+                    <DarkSelect
+                      ariaLabel={t.tasks.changeStatus}
+                      value={selected.status}
+                      onChange={(val) => void updateStatus(selected.id, val)}
+                      options={ALL_STATUSES.map((st) => ({ value: st, label: st }))}
+                      className="w-full font-mono"
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={() => openEditModal(selected)}
@@ -541,51 +562,10 @@ export function TasksPage({ project, refreshTick }: Props) {
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.priority}</label>
-                <select
-                  value={priority}
-                  onChange={(e) => setPriority(e.target.value)}
-                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-                >
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="urgent">urgent</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.assignee}</label>
-                <select
-                  value={assignee}
-                  onChange={(e) => setAssignee(e.target.value)}
-                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-                >
-                  <option value="">—</option>
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.slug}>
-                      {a.slug}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.branch}</label>
-                <input
-                  type="text"
-                  value={branch}
-                  onChange={(e) => setBranch(e.target.value)}
-                  placeholder="auto: task/id-slug"
-                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-                />
-              </div>
-            </div>
-
             <div>
               <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.description}</label>
               <textarea
-                rows={4}
+                rows={3}
                 value={desc}
                 onChange={(e) => setDesc(e.target.value)}
                 className="w-full border border-[#262A33] bg-[#0C0D10] p-2 font-mono text-xs text-[#EDEDEF]"
@@ -593,56 +573,112 @@ export function TasksPage({ project, refreshTick }: Props) {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.acceptance}</label>
-              <textarea
-                rows={3}
-                value={criteria}
-                onChange={(e) => setCriteria(e.target.value)}
-                className="w-full border border-[#262A33] bg-[#0C0D10] p-2 font-mono text-xs text-[#EDEDEF]"
+              <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.assignee}</label>
+              <DarkSelect
+                value={assignee}
+                onChange={setAssignee}
+                options={[
+                  { value: "", label: t.tasks.clearAssignee },
+                  ...agents.map((a) => ({ value: a.slug, label: `${a.slug} (${a.runner_kind})` })),
+                ]}
+                className="w-full font-mono"
               />
             </div>
 
-            {tasks.length > 0 && (
-              <div>
-                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.dependencies}</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {tasks.map((tk) => (
-                    <button
-                      key={tk.id}
-                      type="button"
-                      onClick={() => toggleDep(tk.id)}
-                      className={`border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
-                        depIds.includes(tk.id)
-                          ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10]"
-                          : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
-                      }`}
-                    >
-                      #{tk.id}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowCreateAdvanced((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-[11px] text-[#9A9FA8] hover:text-[#EDEDEF] cursor-pointer"
+            >
+              <ChevronDown
+                className={`h-3 w-3 transition-transform ${showCreateAdvanced ? "rotate-180" : ""}`}
+                strokeWidth={1.5}
+              />
+              {showCreateAdvanced ? t.tasks.hideAdvanced : t.tasks.advancedToggle}
+            </button>
 
-            {docs.length > 0 && (
-              <div>
-                <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.linkedDocs}</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {docs.map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={() => toggleDoc(d.id)}
-                      className={`border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
-                        docIds.includes(d.id)
-                          ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10]"
-                          : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
-                      }`}
-                    >
-                      {d.path}
-                    </button>
-                  ))}
+            {showCreateAdvanced && (
+              <div className="space-y-3 border-t border-[#262A33] pt-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.priority}</label>
+                    <DarkSelect
+                      value={priority}
+                      onChange={setPriority}
+                      options={[
+                        { value: "low", label: "low" },
+                        { value: "medium", label: "medium" },
+                        { value: "high", label: "high" },
+                        { value: "urgent", label: "urgent" },
+                      ]}
+                      className="w-full font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.branch}</label>
+                    <input
+                      type="text"
+                      value={branch}
+                      onChange={(e) => setBranch(e.target.value)}
+                      placeholder="auto: task/id-slug"
+                      className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
+                    />
+                  </div>
                 </div>
+
+                <div>
+                  <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.acceptance}</label>
+                  <textarea
+                    rows={3}
+                    value={criteria}
+                    onChange={(e) => setCriteria(e.target.value)}
+                    className="w-full border border-[#262A33] bg-[#0C0D10] p-2 font-mono text-xs text-[#EDEDEF]"
+                  />
+                </div>
+
+                {tasks.length > 0 && (
+                  <div>
+                    <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.dependencies}</label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {tasks.map((tk) => (
+                        <button
+                          key={tk.id}
+                          type="button"
+                          onClick={() => toggleDep(tk.id)}
+                          className={`border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                            depIds.includes(tk.id)
+                              ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10]"
+                              : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
+                          }`}
+                        >
+                          #{tk.id}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {docs.length > 0 && (
+                  <div>
+                    <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.linkedDocs}</label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {docs.map((d) => (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => toggleDoc(d.id)}
+                          className={`border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                            docIds.includes(d.id)
+                              ? "border-[#EDEDEF] bg-[#EDEDEF] text-[#0C0D10]"
+                              : "border-[#262A33] bg-[#0C0D10] text-[#9A9FA8]"
+                          }`}
+                        >
+                          {d.path}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -694,31 +730,29 @@ export function TasksPage({ project, refreshTick }: Props) {
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.priority}</label>
-                <select
+                <DarkSelect
                   value={editPriority}
-                  onChange={(e) => setEditPriority(e.target.value)}
-                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-                >
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="urgent">urgent</option>
-                </select>
+                  onChange={setEditPriority}
+                  options={[
+                    { value: "low", label: "low" },
+                    { value: "medium", label: "medium" },
+                    { value: "high", label: "high" },
+                    { value: "urgent", label: "urgent" },
+                  ]}
+                  className="w-full font-mono"
+                />
               </div>
               <div>
                 <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.assignee}</label>
-                <select
+                <DarkSelect
                   value={editAssignee}
-                  onChange={(e) => setEditAssignee(e.target.value)}
-                  className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-                >
-                  <option value="">{t.tasks.clearAssignee}</option>
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.slug}>
-                      {a.slug}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setEditAssignee}
+                  options={[
+                    { value: "", label: t.tasks.clearAssignee },
+                    ...agents.map((a) => ({ value: a.slug, label: a.slug })),
+                  ]}
+                  className="w-full font-mono"
+                />
               </div>
               <div>
                 <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.branch}</label>
@@ -847,18 +881,15 @@ export function TasksPage({ project, refreshTick }: Props) {
             </div>
             <div>
               <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.targetAgent}</label>
-              <select
-                required
+              <DarkSelect
                 value={dispatchAgent}
-                onChange={(e) => setDispatchAgent(e.target.value)}
-                className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
-              >
-                {agents.map((a) => (
-                  <option key={a.id} value={a.slug}>
-                    {a.slug} ({a.runner_kind} · {a.status})
-                  </option>
-                ))}
-              </select>
+                onChange={setDispatchAgent}
+                options={agents.map((a) => ({
+                  value: a.slug,
+                  label: `${a.slug} (${a.runner_kind} · ${a.status})`,
+                }))}
+                className="w-full font-mono"
+              />
             </div>
             <div>
               <label className="mb-1 block text-xs text-[#9A9FA8]">{t.tasks.instructions}</label>

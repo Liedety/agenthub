@@ -18,7 +18,7 @@ async def health_check(session: AsyncSession = Depends(get_db)) -> dict:
     settings = get_settings()
     return {
         "status": "ok",
-        "version": "0.2.1",
+        "version": "0.2.2",
         "db_dialect": session.get_bind().dialect.name,
         "embedding_provider": settings.embedding_provider,
         "embedding_model": settings.embedding_model,

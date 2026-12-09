@@ -624,7 +624,7 @@ async def _claim_next_task_impl(
         id=uuid.uuid4(),
         task_id=chosen_id,
         agent_id=principal.agent_id,
-        requested_by_agent_id=principal.agent_id,
+        requested_by_agent_id=None,
         requested_by_user_id=principal.user_id,
         dispatch_mode="mcp_pull",
         approval_status="approved",
@@ -916,8 +916,10 @@ async def complete_task_run(
     if task.status == "done":
         unblocked_ids = await _unblock_dependents(session, project.id, task.id)
 
-    # Notify requester / orchestrator
+    # Notify requester / orchestrator (never notify self)
     to_agent_id = (run.requested_by_agent_id if run else None) or task.created_by_agent_id
+    if to_agent_id == principal.agent_id:
+        to_agent_id = None
     actor = f"agent:{principal.agent_slug}" if principal.agent_slug else f"user:{principal.username}"
     msg = Message(
         id=uuid.uuid4(),

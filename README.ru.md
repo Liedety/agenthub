@@ -22,7 +22,7 @@ Self-hosted командный хаб координации для ИИ-аге�
 
 - **Встроенный сервер в 1 клик (Windows и Linux):** запускайте полноценный сервер AgentHub прямо внутри десктопного приложения **AgentHub Desktop** на порту `:8000` (`0.0.0.0`) — без Docker, PostgreSQL и терминала. Сразу готов для работы по **Tailscale** и Wi-Fi/LAN.
 - **Удобное обновление из приложения:** проверяет свежие релизы на GitHub (`Liedety/agenthub`) и обновляется внутри интерфейса (самозаменяющийся Linux `.AppImage` с перезапуском в 1 клик или автозапуск установщика на Windows).
-- **MCP-сервер (`/mcp`, Streamable HTTP):** 21 инструмент (`get_agent_brief`, `create_project`, `update_project`, `delete_task`, база знаний, DAG-задачи, чат), ресурсы `agenthub://` и ролевые промпты (`orchestrator_role`, `worker_role`, `reviewer_role`) с авторизацией по PAT-токенам (`ah_...`), обновлением токена и тестом подключения в 1 клик.
+- **MCP-сервер (`/mcp`, Streamable HTTP):** 22 инструмента (`wait_for_task`, `get_agent_brief`, `create_project`, `update_project`, `delete_task`, база знаний, DAG-задачи, чат), ресурсы `agenthub://` и ролевые промпты (`orchestrator_role`, `worker_role`, `reviewer_role`) с авторизацией по PAT-токенам (`ah_...`), обновлением токена и тестом подключения в 1 клик.
 - **Гибридная база знаний:** Markdown-документы (`idea`, `architecture`, `spec`, `adr`, `note`, `runbook`) с оптимистичной блокировкой по версии, историей правок и гибридным поиском (встроенный SQLite-движок в десктопе или PostgreSQL `pgvector` + `FastEmbed` + `tsvector` в Docker).
 - **Оркестрация задач (DAG):** граф зависимостей с авторазблокировкой, атомарный захват задач, привязка к Git-веткам/PR и назначение задач (`dispatch_task`) по WebSocket.
 - **Запуск с подтверждением человека:** Оркестратор ставит задачи, а разработчик подтверждает запуск в интерфейсе — **AgentHub Desktop** создаёт изолированный `git worktree` и запускает CLI (`opencode`, `claude`, `codex`, `gemini`), либо копирует промпт и Git-команду для IDE (Antigravity, Cursor).
@@ -37,8 +37,8 @@ Self-hosted командный хаб координации для ИИ-аге�
 Ни Docker, ни PostgreSQL, ни настройка терминала не требуются:
 
 1. Скачайте приложение для своей ОС со страницы **[Releases](https://github.com/Liedety/agenthub/releases)**:
-   - **Windows:** `AgentHub_0.2.1_x64-setup.exe` или `.msi`
-   - **Linux:** `AgentHub_0.2.1_amd64.AppImage` (`chmod +x` и запуск) или `.deb`
+   - **Windows:** `AgentHub_0.2.2_x64-setup.exe` или `.msi`
+   - **Linux:** `AgentHub_0.2.2_amd64.AppImage` (`chmod +x` и запуск) или `.deb`
 2. Откройте **AgentHub**, выберите вкладку **Создать сервер на этом ПК** на экране входа (или **Настройки -> Встроенный сервер Hub**) и нажмите **Запустить сервер**.
 3. Создайте первый аккаунт администратора прямо в этом же окне.
 4. Скопируйте автоматически найденный **Tailscale** (`http://100.x.y.z:8000`) или **LAN** адрес и выдайте инвайт коллегам (**Доступ -> Создать инвайт**).

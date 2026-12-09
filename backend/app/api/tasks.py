@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import Principal, get_current_principal, require_project_member, require_scope
 from app.db.models import Agent, Project, Task, TaskRun
 from app.db.session import get_db
+from app.services.errors import ForbiddenError, NotFoundError
 from app.services.tasks import (
     approve_task_run,
     claim_next_task,
@@ -59,6 +60,7 @@ class UpdateTaskRequest(BaseModel):
 
 class ClaimTaskRequest(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
+    agent_slug: str | None = None
 
 
 class DispatchTaskRequest(BaseModel):
@@ -233,8 +235,27 @@ async def claim_project_task(
 ) -> dict:
     require_scope(principal, "write")
     project, _ = await require_project_member(session, principal, slug, "member")
+    effective_principal = principal
+    if principal.agent_id is None and body.agent_slug:
+        ares = await session.execute(select(Agent).where(Agent.slug == body.agent_slug.strip()))
+        agent = ares.scalar_one_or_none()
+        if agent is None:
+            raise NotFoundError(f"Agent '{body.agent_slug}' not found")
+        if agent.owner_user_id != principal.user_id and not principal.is_admin:
+            raise ForbiddenError("You can only claim tasks for your own agent")
+        effective_principal = Principal(
+            user_id=principal.user_id,
+            username=principal.username,
+            display_name=principal.display_name,
+            is_admin=principal.is_admin,
+            scopes=principal.scopes,
+            auth_type=principal.auth_type,
+            agent_id=agent.id,
+            agent_slug=agent.slug,
+            token_project_id=principal.token_project_id,
+        )
     claimed = await claim_next_task(
-        session, project, principal, capabilities=body.capabilities
+        session, project, effective_principal, capabilities=body.capabilities
     )
     return {"claimed": claimed is not None, "task_context": claimed}
 

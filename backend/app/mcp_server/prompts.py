@@ -30,7 +30,10 @@ def worker_role(project_slug: str, task_id: str = "") -> str:
     task_step = (
         f"Call get_task_context(project_slug='{project_slug}', task_id={task_id}) immediately."
         if task_id
-        else f"Call get_task_context or claim_next_task(project_slug='{project_slug}') to acquire work."
+        else (
+            f"Call wait_for_task(project_slug='{project_slug}', auto_claim=True) to automatically "
+            f"claim the next dispatched/ready task (or call wait_for_task in a loop in watch mode)."
+        )
     )
     return (
         f"You are an execution Worker for AgentHub project '{project_slug}'.\n\n"

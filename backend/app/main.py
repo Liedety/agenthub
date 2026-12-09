@@ -33,7 +33,7 @@ async def lifespan(_app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(
         title="AgentHub",
-        version="0.2.1",
+        version="0.2.2",
         lifespan=lifespan,
     )
 

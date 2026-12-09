@@ -3,6 +3,7 @@ import { UserPlus } from "lucide-react";
 import { apiRequest, getHubUrl } from "../api/client";
 import type { InviteItem, NetworkAddress, Project, ProjectMemberItem } from "../api/types";
 import { CopyButton } from "../components/CopyButton";
+import { DarkSelect } from "../components/DarkSelect";
 import { useI18n } from "../i18n";
 
 interface Props {
@@ -142,32 +143,33 @@ export function AccessPage({ project, onProjectJoined }: Props) {
               <label className="mb-1 block text-[11px] text-[#9A9FA8]">
                 {t.access.hostAddress}
               </label>
-              <select
+              <DarkSelect
                 value={hostUrl}
-                onChange={(e) => setHostUrl(e.target.value)}
-                className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-              >
-                <option value={getHubUrl()}>Current: {getHubUrl()}</option>
-                {addresses.map((addr) => (
-                  <option key={addr.ip} value={addr.hub_url}>
-                    {addr.label}: {addr.ip}
-                  </option>
-                ))}
-              </select>
+                onChange={setHostUrl}
+                options={[
+                  { value: getHubUrl(), label: `Current: ${getHubUrl()}` },
+                  ...addresses.map((addr) => ({
+                    value: addr.hub_url,
+                    label: `${addr.label}: ${addr.ip}`,
+                  })),
+                ]}
+                className="w-full font-mono"
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11px] text-[#9A9FA8]">
                 {t.access.inviteRole}
               </label>
-              <select
+              <DarkSelect
                 value={inviteRole}
-                onChange={(e) => setInviteRole(e.target.value)}
-                className="w-full border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-              >
-                <option value="member">member</option>
-                <option value="viewer">viewer</option>
-                <option value="admin">admin</option>
-              </select>
+                onChange={setInviteRole}
+                options={[
+                  { value: "member", label: "member" },
+                  { value: "viewer", label: "viewer" },
+                  { value: "admin", label: "admin" },
+                ]}
+                className="w-full font-mono"
+              />
             </div>
             <div>
               <label className="mb-1 block text-[11px] text-[#9A9FA8]">{t.access.maxUses}</label>
@@ -242,15 +244,16 @@ export function AccessPage({ project, onProjectJoined }: Props) {
                   </td>
                   <td className="py-2 pr-2">
                     {isAdmin ? (
-                      <select
+                      <DarkSelect
                         value={m.role}
-                        onChange={(e) => void handleRoleChange(m.user_id, e.target.value)}
-                        className="border border-[#262A33] bg-[#0C0D10] px-2 py-1 font-mono text-xs text-[#EDEDEF]"
-                      >
-                        <option value="admin">admin</option>
-                        <option value="member">member</option>
-                        <option value="viewer">viewer</option>
-                      </select>
+                        onChange={(val) => void handleRoleChange(m.user_id, val)}
+                        options={[
+                          { value: "admin", label: "admin" },
+                          { value: "member", label: "member" },
+                          { value: "viewer", label: "viewer" },
+                        ]}
+                        className="w-28 font-mono"
+                      />
                     ) : (
                       <span className="font-mono text-[#9A9FA8]">{m.role}</span>
                     )}

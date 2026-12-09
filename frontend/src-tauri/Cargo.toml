@@ -1,6 +1,6 @@
 [package]
 name = "agenthub-desktop"
-version = "0.2.1"
+version = "0.2.2"
 description = "AgentHub Desktop Client (Built-in Hub Server + Web UI + Local Agent Runner + Git Worktree)"
 authors = ["AgentHub"]
 edition = "2021"

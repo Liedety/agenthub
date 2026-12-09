@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 
 from app.auth.deps import require_project_member, require_scope
-from app.db.models import Agent, Message, ProjectMember, User
+from app.db.models import Agent, Message, ProjectMember, Task, TaskRun, User
 from app.db.session import get_session_factory
 from app.mcp_server.server import get_mcp_principal, mcp
 from app.services.errors import ForbiddenError
@@ -25,6 +27,7 @@ from app.services.projects import (
     update_project as svc_update_project,
 )
 from app.services.tasks import (
+    approve_task_run,
     claim_next_task as svc_claim_next_task,
     complete_task_run as svc_complete_task_run,
     create_task as svc_create_task,
@@ -426,6 +429,196 @@ async def claim_next_task(
             session, project, principal, capabilities=capabilities or ()
         )
         return {"claimed": ctx is not None, "task_context": ctx}
+
+
+@mcp.tool(
+    description=(
+        "Autonomous watch-mode long-poll: waits up to timeout_seconds for a dispatched task, "
+        "an unblocked ready task, or a direct inbox message addressed to this agent. "
+        "Returns immediately when work is available or wakes instantly on new task creation."
+    )
+)
+async def wait_for_task(
+    project_slug: str,
+    timeout_seconds: int = 45,
+    auto_claim: bool = True,
+    capabilities: list[str] | None = None,
+) -> dict:
+    principal = get_mcp_principal()
+    require_scope(principal, "read")
+    if auto_claim:
+        require_scope(principal, "write")
+
+    clamped = max(1, min(timeout_seconds, 55))
+    deadline = time.monotonic() + clamped
+    cap_list = [c.strip().lower() for c in (capabilities or []) if c.strip()]
+    cap_set = set(cap_list)
+
+    while True:
+        project_id: uuid.UUID
+        async with get_session_factory()() as session:
+            project, _ = await require_project_member(
+                session,
+                principal,
+                project_slug,
+                "member" if auto_claim else "viewer",
+            )
+            project_id = project.id
+
+            # 1. Check explicitly dispatched tasks for this agent
+            if principal.agent_id is not None:
+                dres = await session.execute(
+                    select(Task)
+                    .where(
+                        Task.project_id == project.id,
+                        Task.status == "dispatched",
+                        Task.assigned_agent_id == principal.agent_id,
+                    )
+                    .order_by(Task.id.asc())
+                    .limit(1)
+                )
+                disp_task = dres.scalar_one_or_none()
+                if disp_task is not None:
+                    claimed_disp = False
+                    if auto_claim:
+                        rr = await session.execute(
+                            select(TaskRun)
+                            .where(
+                                TaskRun.task_id == disp_task.id,
+                                TaskRun.agent_id == principal.agent_id,
+                                TaskRun.approval_status == "pending",
+                            )
+                            .order_by(TaskRun.created_at.desc())
+                            .limit(1)
+                        )
+                        pending_run = rr.scalar_one_or_none()
+                        if pending_run is not None:
+                            await approve_task_run(
+                                session, project, principal, pending_run.id, mode="approved"
+                            )
+                        else:
+                            disp_task.status = "in_progress"
+                            disp_task.updated_at = datetime.now(timezone.utc)
+                            await session.commit()
+                        claimed_disp = True
+
+                    ctx = await svc_get_task_context(session, project, disp_task.id)
+                    if claimed_disp:
+                        await event_hub.broadcast_project(project.id, "task.updated", ctx["task"])
+                    unread = await list_project_messages(
+                        session,
+                        project.id,
+                        for_agent_id=principal.agent_id,
+                        unread_only=True,
+                        limit=15,
+                    )
+                    return {
+                        "status": "task_ready",
+                        "source": "dispatch",
+                        "claimed": claimed_disp,
+                        "task_context": ctx,
+                        "unread_messages": unread,
+                    }
+
+            # 2. Check unblocked ready tasks
+            if auto_claim and principal.agent_id is not None:
+                ctx = await svc_claim_next_task(
+                    session, project, principal, capabilities=cap_list
+                )
+                if ctx is not None:
+                    unread = await list_project_messages(
+                        session,
+                        project.id,
+                        for_agent_id=principal.agent_id,
+                        unread_only=True,
+                        limit=15,
+                    )
+                    return {
+                        "status": "task_ready",
+                        "source": "queue",
+                        "claimed": True,
+                        "task_context": ctx,
+                        "unread_messages": unread,
+                    }
+            else:
+                ready_tasks = await svc_list_tasks(
+                    session, project.id, status="ready", only_unblocked=True
+                )
+                matching: list[dict] = []
+                for t in ready_tasks:
+                    if t["assigned_agent_slug"] not in (None, principal.agent_slug):
+                        continue
+                    req = {
+                        c.strip().lower()
+                        for c in (t.get("required_capabilities") or [])
+                        if c.strip()
+                    }
+                    if not req or not cap_set or req.issubset(cap_set):
+                        matching.append(t)
+                if matching:
+                    ctx = await svc_get_task_context(session, project, matching[0]["id"])
+                    unread = await list_project_messages(
+                        session,
+                        project.id,
+                        for_agent_id=principal.agent_id,
+                        unread_only=True,
+                        limit=15,
+                    )
+                    return {
+                        "status": "task_ready",
+                        "source": "queue",
+                        "claimed": False,
+                        "task_context": ctx,
+                        "unread_messages": unread,
+                    }
+
+            # 3. Check direct unread messages addressed specifically to this agent
+            if principal.agent_id is not None:
+                mres = await session.execute(
+                    select(Message.id)
+                    .where(
+                        Message.project_id == project.id,
+                        Message.to_agent_id == principal.agent_id,
+                        (Message.from_agent_id.is_(None))
+                        | (Message.from_agent_id != principal.agent_id),
+                        Message.read_at.is_(None),
+                    )
+                    .limit(1)
+                )
+                if mres.scalar_one_or_none() is not None:
+                    unread = await list_project_messages(
+                        session,
+                        project.id,
+                        for_agent_id=principal.agent_id,
+                        unread_only=True,
+                        limit=15,
+                    )
+                    direct_unread = [
+                        m
+                        for m in unread
+                        if m.get("to_agent_slug") == principal.agent_slug
+                        and m.get("from_agent_slug") != principal.agent_slug
+                    ]
+                    if direct_unread:
+                        return {
+                            "status": "messages_ready",
+                            "source": "inbox",
+                            "claimed": False,
+                            "task_context": None,
+                            "unread_messages": direct_unread,
+                            "hint": "Call ack_messages(project_slug, message_ids) after handling these messages.",
+                        }
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {
+                "status": "idle",
+                "claimed": False,
+                "task_context": None,
+                "unread_messages": [],
+                "hint": "No pending tasks yet. Call wait_for_task again to continue watching.",
+            }
+        await event_hub.wait_project_event(project_id, timeout=min(remaining, 15.0))
 
 
 @mcp.tool(

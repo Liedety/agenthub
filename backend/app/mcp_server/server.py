@@ -15,8 +15,9 @@ mcp = MCPServer(
     instructions=(
         "AgentHub is the shared project brain and task orchestrator. "
         "Start by calling get_agent_brief(project_slug) for fast 1-call context loading "
-        "(or list_projects if unknown), search existing specs via search_knowledge, "
-        "and load full task context via get_task_context before modifying code."
+        "(or list_projects if unknown). In autonomous watch mode, call wait_for_task(project_slug) "
+        "to automatically pick up dispatched/ready tasks as soon as they appear, read full context "
+        "via get_task_context before coding, and report completion via complete_task_run."
     ),
     resource_security=ResourceSecurity(
         reject_path_traversal=True,

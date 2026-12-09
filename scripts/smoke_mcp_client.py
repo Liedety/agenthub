@@ -128,14 +128,15 @@ async def main() -> None:
     # 3. Orchestrator MCP session
     async with httpx2.AsyncClient(
         headers={"Authorization": f"Bearer {orch_pat}"},
-        timeout=30.0,
+        timeout=120.0,
     ) as orch_http:
         async with streamable_http_client(f"{BASE_URL}/mcp", http_client=orch_http) as (r, w):
             async with ClientSession(r, w) as session:
                 await session.initialize()
                 tools_res = await session.list_tools()
                 tool_names = {t.name for t in tools_res.tools}
-                assert len(tool_names) == 21, f"Expected 21 tools, got {len(tool_names)}: {tool_names}"
+                assert len(tool_names) == 22, f"Expected 22 tools, got {len(tool_names)}: {tool_names}"
+                assert "wait_for_task" in tool_names
                 print(f"[OK] MCP initialized with {len(tool_names)} tools")
 
                 prompts_res = await session.list_prompts()
@@ -238,7 +239,7 @@ async def main() -> None:
                 )
                 assert bad_create_proj.is_error, "Project-scoped token must not create new projects"
                 print(
-                    f"[OK] Orchestrator verified 21 tools (brief/update_project/delete_task/scoped-guard) & dispatched #{t1['id']}"
+                    f"[OK] Orchestrator verified 22 tools (brief/update_project/delete_task/scoped-guard) & dispatched #{t1['id']}"
                 )
 
     # 4. Outsider isolation check over MCP
@@ -311,7 +312,41 @@ async def main() -> None:
                     )
                 )
                 assert t2["id"] in done["unblocked_task_ids"]
-                print(f"[OK] Worker searched knowledge, read resource/prompt, completed #{t1['id']}, unblocked #{t2['id']}")
+
+                waited = _parse_tool_json(
+                    await session.call_tool(
+                        "wait_for_task",
+                        {"project_slug": proj_slug, "timeout_seconds": 3},
+                    )
+                )
+                assert waited["status"] == "task_ready"
+                assert waited["claimed"] is True
+                assert waited["task_context"]["task"]["id"] == t2["id"]
+
+                done2 = _parse_tool_json(
+                    await session.call_tool(
+                        "complete_task_run",
+                        {
+                            "project_slug": proj_slug,
+                            "task_id": t2["id"],
+                            "summary_md": "Verified wait_for_task claim & done",
+                            "status": "done",
+                        },
+                    )
+                )
+                assert done2["status"] == "done"
+
+                idle = _parse_tool_json(
+                    await session.call_tool(
+                        "wait_for_task",
+                        {"project_slug": proj_slug, "timeout_seconds": 1},
+                    )
+                )
+                assert idle["status"] == "idle"
+                assert idle["claimed"] is False
+                print(
+                    f"[OK] Worker searched knowledge, read resource/prompt, completed #{t1['id']}, auto-claimed #{t2['id']} via wait_for_task"
+                )
 
     print("ALL E2E MCP SMOKE CHECKS PASSED")
 

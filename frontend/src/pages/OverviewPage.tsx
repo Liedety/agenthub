@@ -3,6 +3,7 @@ import { FolderOpen, GitBranch, Send } from "lucide-react";
 import { apiRequest } from "../api/client";
 import type { AgentItem, MessageItem, Project } from "../api/types";
 import { CopyButton } from "../components/CopyButton";
+import { DarkSelect } from "../components/DarkSelect";
 import { MarkdownView } from "../components/MarkdownView";
 import { StatusBadge } from "../components/StatusBadge";
 import { useI18n } from "../i18n";
@@ -186,7 +187,6 @@ export function OverviewPage({ project, refreshTick, onProjectUpdated }: Props) 
   };
 
   const agents = overview?.agents || [];
-  const counts = overview?.task_counts || {};
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -261,29 +261,27 @@ export function OverviewPage({ project, refreshTick, onProjectUpdated }: Props) 
               onSubmit={sendMessage}
               className="flex flex-wrap items-center gap-2 border-t border-[#262A33] p-3"
             >
-              <select
+              <DarkSelect
                 value={msgKind}
-                onChange={(e) => setMsgKind(e.target.value)}
-                className="border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-              >
-                <option value="info">info</option>
-                <option value="question">question</option>
-                <option value="handoff">handoff</option>
-                <option value="review_request">review_request</option>
-                <option value="blocker">blocker</option>
-              </select>
-              <select
+                onChange={setMsgKind}
+                options={[
+                  { value: "info", label: "info" },
+                  { value: "question", label: "question" },
+                  { value: "handoff", label: "handoff" },
+                  { value: "review_request", label: "review_request" },
+                  { value: "blocker", label: "blocker" },
+                ]}
+                className="w-36 font-mono"
+              />
+              <DarkSelect
                 value={targetAgent}
-                onChange={(e) => setTargetAgent(e.target.value)}
-                className="border border-[#262A33] bg-[#0C0D10] px-2 py-1.5 font-mono text-xs text-[#EDEDEF]"
-              >
-                <option value="">@{t.common.all}</option>
-                {agents.map((a) => (
-                  <option key={a.id} value={a.slug}>
-                    @{a.slug}
-                  </option>
-                ))}
-              </select>
+                onChange={setTargetAgent}
+                options={[
+                  { value: "", label: `@${t.common.all}` },
+                  ...agents.map((a) => ({ value: a.slug, label: `@${a.slug}` })),
+                ]}
+                className="w-40 font-mono"
+              />
               <input
                 type="text"
                 value={msgText}
@@ -412,25 +410,6 @@ export function OverviewPage({ project, refreshTick, onProjectUpdated }: Props) 
               {gitMsg.text}
             </div>
           )}
-        </div>
-
-        <div className="border border-[#262A33] bg-[#121418] p-4">
-          <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-[#EDEDEF]">
-            {t.overview.taskSummary}
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            {["ready", "dispatched", "in_progress", "in_review", "blocked", "done"].map((st) => (
-              <div
-                key={st}
-                className="flex items-center justify-between border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5"
-              >
-                <span className="font-mono text-[11px] uppercase text-[#9A9FA8]">{st}</span>
-                <span className="font-mono text-xs font-semibold text-[#EDEDEF]">
-                  {counts[st] || 0}
-                </span>
-              </div>
-            ))}
-          </div>
         </div>
 
         <div className="border border-[#262A33] bg-[#121418] p-4">

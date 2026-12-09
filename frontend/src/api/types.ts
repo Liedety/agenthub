@@ -5,6 +5,13 @@ export interface User {
   is_admin: boolean;
 }
 
+export interface AccountItem extends User {
+  created_at?: string | null;
+  project_count: number;
+  agent_count: number;
+  is_me: boolean;
+}
+
 export interface Project {
   id: string;
   slug: string;

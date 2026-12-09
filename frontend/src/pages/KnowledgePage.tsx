@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { FileText, Plus, Search, Trash2 } from "lucide-react";
 import { ApiError, apiRequest } from "../api/client";
 import type { DocSummary, Project, SearchHit } from "../api/types";
+import { DarkSelect } from "../components/DarkSelect";
 import { MarkdownView } from "../components/MarkdownView";
 import { useI18n } from "../i18n";
 
@@ -347,17 +348,12 @@ export function KnowledgePage({ project, refreshTick }: Props) {
                       <label className="mb-1 block text-[11px] text-[#9A9FA8]">
                         {t.knowledge.docType}
                       </label>
-                      <select
+                      <DarkSelect
                         value={docType}
-                        onChange={(e) => setDocType(e.target.value)}
-                        className="w-full border border-[#262A33] bg-[#0C0D10] px-2.5 py-1.5 font-mono text-xs text-[#EDEDEF]"
-                      >
-                        {DOC_TYPES.map((dt) => (
-                          <option key={dt} value={dt}>
-                            {dt}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setDocType}
+                        options={DOC_TYPES.map((dt) => ({ value: dt, label: dt }))}
+                        className="w-full font-mono"
+                      />
                     </div>
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

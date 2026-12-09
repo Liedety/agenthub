@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "Release tag to attach installers to"
         required: false
-        default: "v0.2.1"
+        default: "v0.2.2"
   push:
     tags:
       - "v*"
@@ -121,10 +121,10 @@ jobs:
           AgentHub $RELEASE_TAG
 
           What's new in $RELEASE_TAG:
-          - 1-click MCP token rotation & local config install, live /mcp connection probe, starter prompt copy, and native antigravity runner support.
-          - 21 MCP tools including get_agent_brief (single-call agent startup), create_project, update_project, and delete_task.
-          - System tray background host mode on Windows & Linux (keep built-in Hub Server alive when closing the window).
-          - Inline Git URL editing, 1-click Git clone to local folder, native folder picker, full task editing/status control/delete, smart invite link paste, live CLI runner logs, GUI dispatch copy, and WebSocket editor state preservation.
+          - Dark portal-based dropdown menus (`DarkSelect`) fixing unreadable white-on-white `<select>` widgets on Linux WebKitGTK.
+          - Autonomous task watch mode: 22nd MCP tool `wait_for_task` (event-driven long-poll with instant wakeup + self-handoff loop fix) and Desktop Autopilot bar with 1-click Watch Prompt copy.
+          - Simplified monochrome UI: Tasks as default tab, 3-step auto-hiding Quick Start bar, collapsible advanced fields, auto-slug Cyrillic transliteration, and 4 clean Settings tabs (`Server`, `Accounts`, `Runner`, `Updates`).
+          - Hub Account Management: view registered Hub accounts (`GET /api/users`) and delete accounts with password confirmation (`POST /api/users/{id}/delete`).
 
           Installers:
           - Windows: *.exe (NSIS) / *.msi
