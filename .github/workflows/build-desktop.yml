@@ -117,7 +117,7 @@ jobs:
             echo "No installer files found" >&2
             exit 1
           fi
-          cat <<EOF > release_notes.txt
+          cat <<'EOF' > release_notes.txt
           AgentHub $RELEASE_TAG
 
           What's new in $RELEASE_TAG:
@@ -131,6 +131,7 @@ jobs:
           - Linux: *.AppImage (portable + in-app self-update) / *.deb
           EOF
           sed -i 's/^          //' release_notes.txt
+          sed -i "s|\$RELEASE_TAG|${RELEASE_TAG}|g" release_notes.txt
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
           else
